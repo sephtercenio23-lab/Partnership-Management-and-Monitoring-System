@@ -79,7 +79,12 @@ body.has-sidebar .page-main{flex:1 0 auto;width:100%}
 body.has-sidebar.sidebar-collapsed{margin-left:78px}
 
 .shell{min-height:100dvh}
-.sidebar{width:260px;height:100vh;background:linear-gradient(180deg,var(--heading) 0%,var(--green-dark) 100%);display:flex;flex-direction:column;position:fixed;top:0;left:0;z-index:500;overflow:hidden;transition:width .3s ease,transform .3s ease;box-shadow:4px 0 20px rgba(27,69,87,.2)}
+/* The sidebar is a fixed rail. It never sits inside the flow of the content,
+   so it can never overlap or clip the page (the previous layout did, because
+   .shell was a flex/block container and <main> rendered underneath it). */
+.sidebar{width:260px;height:100dvh;background:linear-gradient(180deg,var(--heading) 0%,var(--green-dark) 100%);display:flex;flex-direction:column;position:fixed;top:0;left:0;z-index:500;overflow:hidden;transition:width .3s ease,transform .3s ease;box-shadow:4px 0 20px rgba(27,69,87,.2)}
+.page-main{margin-left:260px;transition:margin-left .3s ease}
+body.sidebar-collapsed .page-main{margin-left:78px}
 .sidebar-top{display:flex;align-items:center;border-bottom:1px solid rgba(255,255,255,.08);flex-shrink:0}
 .sidebar-brand{display:flex;align-items:center;gap:12px;padding:24px 18px;white-space:nowrap;color:#fff;flex:1;min-width:0}
 .sidebar-brand .brand{color:#fff}
@@ -208,12 +213,20 @@ dialog form{display:grid;gap:14px}
 }
 @media(max-width:900px){
  body.has-sidebar,body.has-sidebar.sidebar-collapsed{margin-left:0;padding-top:44px}
- .sidebar,.sidebar.collapsed{width:100%;height:100%;transform:translateX(-100%);z-index:2000}
+ /* off-canvas on small screens: the rail is hidden until the hamburger opens it */
+ .sidebar,.sidebar.collapsed{width:100%;max-width:320px;height:100dvh;transform:translateX(-100%);z-index:2000;box-shadow:4px 0 24px rgba(0,0,0,.35)}
+ .sidebar.collapsed .sidebar-brand .brand>div,.sidebar.collapsed .nav-label,.sidebar.collapsed .nav-user-text{display:block}
+ .sidebar.collapsed .sidebar-brand,.sidebar.collapsed .sidebar-link,.sidebar.collapsed .nav-user{justify-content:flex-start}
+ .sidebar.collapsed .sidebar-link{padding:12px 16px;margin:2px 12px}
  .sidebar.mobile-open{transform:translateX(0);overflow-y:auto}
+ body.nav-open::after{content:'';position:fixed;inset:0;background:rgba(11,34,27,.5);z-index:1900}
+ .page-main,.page-main{margin-left:0}
  .sidebar-toggle-bar{position:fixed;top:0;left:0;right:0;height:44px;display:flex;align-items:center;padding:4px 16px;background:linear-gradient(90deg,var(--heading) 0%,var(--green-dark) 100%);box-shadow:0 2px 8px rgba(27,69,87,.35);z-index:1500}
  .sidebar-toggle-bar .brand-mini{display:flex;align-items:center;gap:8px;color:#fff;font-size:13px;font-weight:600;margin-right:auto}
- .sidebar-toggle{position:static;display:inline-flex;margin-left:auto}
- .sidebar-toggle .ico{transform:none!important}
+ .sidebar-toggle-bar .brand-mini .ico{width:20px;height:20px}
+ #sidebarToggle{display:none}
+ #sidebarToggleMobile{position:static;display:inline-flex;margin-left:auto;width:36px;height:32px;padding:0;border-radius:8px;background:rgba(255,255,255,.14);box-shadow:none}
+ #sidebarToggleMobile .ico{color:#fff;width:18px;height:18px}
  .sidebar-mobile-close{display:block;position:absolute;top:16px;right:16px;border:0;background:transparent;color:#fff;font-size:24px;cursor:pointer;padding:4px}
  .sidebar-mobile-close .ico{width:22px;height:22px}
  .login{display:block}
@@ -237,6 +250,30 @@ dialog form{display:grid;gap:14px}
  td::before{content:attr(data-label);font-size:11px;text-transform:uppercase;letter-spacing:.04em;font-weight:700;color:var(--muted);text-align:left;flex-shrink:0}
  dialog{max-width:100%;max-height:92vh;border-radius:16px 16px 0 0}
 }
+@media(min-width:901px){
+ .sidebar-toggle-bar{display:none}
+ .sidebar-mobile-close{display:none}
+}
+/* Long labels must never be squeezed by the fixed brand tile */
+.sidebar-brand .brand{min-width:0}
+.sidebar-brand .brand>div{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.sidebar-brand .brand>div,.sidebar-brand small{white-space:normal;line-height:1.3}
+
+/* ---------- Password field with show/hide eye ---------- */
+.password-wrap{position:relative;display:flex;align-items:center}
+.password-wrap input{width:100%;padding-right:46px}
+.password-toggle{position:absolute;right:6px;top:50%;transform:translateY(-50%);width:34px;height:34px;padding:0;display:inline-flex;align-items:center;justify-content:center;background:transparent;border:0;border-radius:8px;color:var(--muted);cursor:pointer}
+.password-toggle:hover{background:rgba(56,118,29,.09);color:var(--green)}
+.password-toggle.on{color:var(--green)}
+.password-toggle .ico{width:19px;height:19px}
+.form-hint{font-size:12px;color:var(--muted);margin:6px 0 0;font-weight:400}
+.forgot-link{text-align:right;margin:-6px 0 16px;font-size:12.5px;font-weight:600}
+.linklike{background:none;border:0;padding:0;color:var(--green);font-weight:600;font-size:12.5px;cursor:pointer;border-radius:4px}
+.linklike:hover{background:none;text-decoration:underline;color:var(--green-dark)}
+.modal-text{font-size:13px;color:var(--muted);line-height:1.7;margin:0 0 16px}
+.modal-actions{display:flex;gap:10px;flex-wrap:wrap;justify-content:flex-end;margin-top:6px}
+.modal-alert{background:rgba(192,57,43,.1);border:1px solid rgba(192,57,43,.25);color:var(--danger);border-radius:8px;padding:11px 13px;font-size:12.5px;margin:0 0 14px;line-height:1.6}
+
 @media print{
  .sidebar,.sidebar-toggle,.sidebar-toggle-bar,.actions,.filters,.footer,.hero,.loginform,.page-top .eyebrow{display:none!important}
  body,body.has-sidebar{margin-left:0!important;padding-top:0!important;background:#fff}
