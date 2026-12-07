@@ -48,7 +48,27 @@ filled green, a collapse toggle at 78 px, a bottom user chip with initials, and
 the fixed 44 px mobile bar. Icons are inline SVG (no icon font needed). Do not
 copy credentials from that repository — only its styling.
 
-## 5. Troubleshooting
+## 5. Password reset by email
+The sign-in screen now has **Forgot password?**, which sends a Supabase recovery
+link. Two settings are required for the link to work:
+
+1. Supabase → **Authentication → URL Configuration → Site URL** must be your
+   deployed URL (`https://partnership-management-and-monitori-tawny.vercel.app`).
+2. Add the same URL (plus `http://localhost:...` if you develop locally) to
+   **Redirect URLs**, otherwise Supabase refuses to redirect after the click.
+
+The dialog always answers *"If an account exists for that address, a reset link
+is on its way"* — it never reveals whether an email is registered. Links expire
+after one hour (Supabase default). Replace the email template under
+**Authentication → Email Templates → Reset password** to brand the message.
+Administrators can still set a temporary password immediately from
+**Accounts → Reset password**.
+
+Every password field in the app (sign-in, create account, reset password) has a
+show/hide **eye** button, toggled with `aria-pressed` so screen readers announce
+the state.
+
+## 6. Troubleshooting
 
 | What you see | Cause | Fix |
 | --- | --- | --- |
@@ -59,5 +79,5 @@ copy credentials from that repository — only its styling.
 
 The page itself now explains these database errors on screen instead of showing a blank page, so you can always tell what is missing. See `supabase/README.md` for details.
 
-## 6. Test before using real data
+## 7. Test before using real data
 Run `npm run check` for JavaScript syntax. Verify login, account deactivation, access restrictions using direct REST calls, all roles, file upload/download, renewal history, report export, archiving, date boundaries (expiry today remains active), and mobile layout. Review RLS and serverless account endpoint with your adviser. JavaScript syntax was checked during packaging; database execution, Vercel deployment and browser integration were not tested here. Account management changes name/role/status and resets password; email changes are not implemented. Departments can be added, not renamed/deleted. Account actions and audit writes are separate requests; production requires transactional/reconciliation controls, rate limiting and operational monitoring. Report logging covers CSV and print actions, not merely opening the report page. Storage can retain orphaned uploads if a record save fails. No automatic notifications or separate scheduled task are included. The project is a functional implementation starter, not a security-certified production system. Back up data and obtain university approval before storing confidential agreements.
