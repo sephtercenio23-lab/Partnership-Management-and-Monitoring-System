@@ -18,8 +18,16 @@ Extract this ZIP. Upload the contents (not the outer directory) to a new private
 ## 3. Vercel
 Import the new GitHub repository at https://vercel.com/new. Set framework to Other, root to repository root, no build command, output directory `public`, install command `npm install`. The included vercel.json specifies the static output. Add `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY` as environment variables (production only, or use separate test project for previews). Deploy. Set Supabase Authentication Site URL to your actual Vercel URL. Sign in with the first Super Admin and create test accounts for each role. The client loads the pinned Supabase SDK from esm.sh; internet access is required.
 
-## 4. Original branding
-The original GitHub clone failed due to unavailable network access in the build environment. This package retains the previous prototype design, NOT verified original branding. Copy the original authorized university logo to `public/pu-logo.svg` (or add `pu-logo.png` and update the `src` in `public/app.js`). Edit the CSS variables in `public/brand.css` to match the original stylesheet, e.g. `:root{--navy: ...;--blue: ...;--gold: ...;}`. The UI falls back to a PU text mark if the logo is absent. Obtain the source from https://github.com/sephtercenio23-lab/Scholarship-website. Do not copy its credentials.
+## 4. Branding
+The official Panpacific University logo is installed. Files in `public/`:
+
+| File | Purpose |
+| --- | --- |
+| `pu-logo.png` | Full logo (crest + wordmark), transparent background — sign-in lockup and setup screens |
+| `pu-crest.png` | Square crest badge used in the app header/sidebar and the sign-in lockups |
+| `favicon.png` | 256×256 transparent-square tile built from the crest, used as favicon and Apple touch icon |
+
+If a logo file is missing the UI falls back to a gold **PU** tile, so nothing breaks. Brand colours live in the `:root` block of `public/brand.css` (`--pu-green:#206a45`, `--pu-blue:#26306f`, sampled from the logo, plus the UI `--navy`/`--blue`/`--gold`). The sign-in screen follows the approved design: navy gradient hero with the crest lockup, headline and footer on the left, and the white sign-in card on the right. Keep this file sizes small; the current assets total under 80 KB.
 
 ## 5. Troubleshooting
 
