@@ -1,0 +1,63 @@
+# Database setup and troubleshooting
+
+Everything in this folder is **SQL**. It is pasted into
+**Supabase dashboard → SQL Editor**, never into a terminal.
+
+## First-time setup (new Supabase project)
+
+1. Create the project (do not reuse the scholarship project).
+2. SQL Editor → paste the **whole** contents of `schema.sql` → **Run**.
+   It creates the tables, RLS policies, triggers, storage bucket, status view
+   and the table privileges the browser client needs. It is **idempotent**:
+   running it twice keeps your data and repairs anything missing.
+3. Authentication → Users → create your first user (confirmed email).
+4. SQL Editor → run, with your real values:
+   ```sql
+   insert into public.profiles(id,name,email,role)
+   values ('YOUR-USER-UUID','System Administrator','YOUR-EMAIL','super_admin');
+   ```
+5. Optional: run `seed-demo.sql` once for 150 fictional agreements.
+
+## Error: `permission denied for table profiles` (42501)
+
+The site shows only the words *permission denied for table profiles*, or the
+browser console shows a **403** on `/rest/v1/profiles`.
+
+Reason: RLS policies choose **which rows** a user may see; they do **not** grant
+SQL privileges on the table itself. The `authenticated` role therefore needs
+`GRANT`s, otherwise PostgREST rejects the request before RLS is evaluated.
+
+Fix (takes 10 seconds): SQL Editor → paste all of `fix-client-permissions.sql`
+→ **Run** → reload the site. `schema.sql` already contains the same grants, so
+running `schema.sql` again works too.
+
+Afterwards the last query in either file prints a table where **every row shows
+`can_select = true`** — that is your confirmation.
+
+## Error: `syntax error at or near "npm"` (42601)
+
+`npm run check` is a command for **your own computer's terminal**, not for the
+SQL Editor, which only understands SQL. Run it locally in the repository root:
+
+```bash
+npm install
+npm run check
+```
+
+## Error: `relation "public.profiles" does not exist` (42P01)
+
+The schema was never installed. Run all of `schema.sql`.
+
+## Still 403 / empty screens?
+
+* The signed-in account has no `profiles` row → run step 4 above.
+* `active = false` on the profile → the app signs you out by design.
+* Confirm the Vercel environment variables (`SUPABASE_URL`,
+  `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY`) and that the deployment
+  points at the **same** Supabase project you edited.
+* To check privileges as a signed-in user in SQL Editor:
+  ```sql
+  set role authenticated;
+  select * from public.profiles limit 1;   -- must not raise 42501
+  reset role;
+  ```
