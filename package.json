@@ -1,1 +1,0 @@
-{"name":"pu-partnership-system","private":true,"type":"module","dependencies":{"@supabase/supabase-js":"^2.49.0"},"scripts":{"check":"node --check public/app.js && node --check api/accounts.js && node --check api/config.js"}}
