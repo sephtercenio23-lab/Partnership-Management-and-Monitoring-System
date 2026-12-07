@@ -35,3 +35,14 @@
  .loginform{padding:30px 22px 40px}
  .notice{margin-bottom:18px}
 }
+
+/* ---------- Setup / error screen ---------- */
+#app.errpage{min-height:100dvh;display:grid;place-items:center;padding:24px;background:var(--bg)}
+#app.errpage .errcard{max-width:660px;width:100%;display:grid;gap:10px;justify-items:start;padding:26px}
+#app.errpage .errcard .brand{color:var(--ink);margin-bottom:6px}
+#app.errpage .errcard .brand .mark{display:grid}
+#app.errpage h1{font-size:23px;margin:0;letter-spacing:-.01em}
+#app.errpage p{margin:0;line-height:1.6;color:#3d5568}
+#app.errpage code{background:#eef3f8;border-radius:5px;padding:2px 6px;font-size:12.5px;word-break:break-word}
+#app.errpage .primary{justify-self:start;margin-top:6px}
+#app.errpage small{color:var(--muted);word-break:break-word}

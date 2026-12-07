@@ -4,7 +4,7 @@ Vercel + Supabase full-stack starter. Static responsive HTML/CSS/JS, Supabase Au
 
 ## 1. Supabase setup
 1. Create a NEW Supabase project at https://supabase.com/dashboard. Do not reuse the scholarship database.
-2. In SQL Editor run `supabase/schema.sql` once, as the project database owner. Ensure it completes without errors. Optionally run `supabase/seed-demo.sql` once for 150 fictional agreements.
+2. In SQL Editor run `supabase/schema.sql` once, as the project database owner. Ensure it completes without errors. The file is idempotent, so it is also the repair script: re-running it keeps your data and restores any missing table privileges. Optionally run `supabase/seed-demo.sql` once for 150 fictional agreements.
 3. In Authentication settings enable email/password and disable public signups. In Authentication > Users create your first user with a strong password and confirmed email. Copy the user's UUID.
 4. In SQL Editor run the following after replacing the placeholders with the actual UUID and email:
    ```sql
@@ -21,5 +21,16 @@ Import the new GitHub repository at https://vercel.com/new. Set framework to Oth
 ## 4. Original branding
 The original GitHub clone failed due to unavailable network access in the build environment. This package retains the previous prototype design, NOT verified original branding. Copy the original authorized university logo to `public/pu-logo.svg` (or add `pu-logo.png` and update the `src` in `public/app.js`). Edit the CSS variables in `public/brand.css` to match the original stylesheet, e.g. `:root{--navy: ...;--blue: ...;--gold: ...;}`. The UI falls back to a PU text mark if the logo is absent. Obtain the source from https://github.com/sephtercenio23-lab/Scholarship-website. Do not copy its credentials.
 
-## 5. Test before using real data
+## 5. Troubleshooting
+
+| What you see | Cause | Fix |
+| --- | --- | --- |
+| `permission denied for table profiles` (42501) in the browser, or a 403 on `/rest/v1/profiles` | RLS policies restrict rows but the `authenticated` role was never granted table privileges | SQL Editor → run `supabase/fix-client-permissions.sql` (or re-run `schema.sql`). Both print a verification table where every row shows `can_select = true`. |
+| `syntax error at or near "npm"` (42601) in the SQL Editor | `npm run check` is a local terminal command, not SQL | Run it on your computer in the repository root; the SQL Editor only accepts SQL. |
+| `relation "public.profiles" does not exist` (42P01) | `schema.sql` was never run | Run all of `supabase/schema.sql`. |
+| Site shows "This account has no profile" | Signed-in user has no `profiles` row | Run the `insert into public.profiles ...` statement from step 4. |
+
+The page itself now explains these database errors on screen instead of showing a blank page, so you can always tell what is missing. See `supabase/README.md` for details.
+
+## 6. Test before using real data
 Run `npm run check` for JavaScript syntax. Verify login, account deactivation, access restrictions using direct REST calls, all roles, file upload/download, renewal history, report export, archiving, date boundaries (expiry today remains active), and mobile layout. Review RLS and serverless account endpoint with your adviser. JavaScript syntax was checked during packaging; database execution, Vercel deployment and browser integration were not tested here. Account management changes name/role/status and resets password; email changes are not implemented. Departments can be added, not renamed/deleted. Account actions and audit writes are separate requests; production requires transactional/reconciliation controls, rate limiting and operational monitoring. Report logging covers CSV and print actions, not merely opening the report page. Storage can retain orphaned uploads if a record save fails. No automatic notifications or separate scheduled task are included. The project is a functional implementation starter, not a security-certified production system. Back up data and obtain university approval before storing confidential agreements.
