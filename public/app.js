@@ -6,7 +6,13 @@ const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const roles={dean:'Dean / Department Head',staff:'Authorized Staff',admin:'Admin',super_admin:'Super Admin'};
 let s,profile,records=[],departments=[],days=30,page='Dashboard',filter={q:'',dept:'',category:'',status:''},me=null;
 const edit=()=>['staff','super_admin'].includes(profile.role), accounts=()=>['admin','super_admin'].includes(profile.role), superUser=()=>profile.role==='super_admin';
-const brand=()=>`<div class="brand"><img src="pu-logo.svg" alt="PU" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><span class="mark" hidden>PU</span><div>Panpacific University<small>Partnership Portal</small></div></div>`;
+const LOGO='pu-logo.png';
+const CREST='pu-crest.png';
+const brand=()=>`<div class="brand"><img class="logo" src="${LOGO}" alt="Panpacific University" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><span class="mark" hidden>PU</span><div>Panpacific University<small>Partnership Portal</small></div></div>`;
+/* Light lockup for dark backgrounds: the full-colour crest stays legible on navy. */
+const lockupLight=()=>`<div class="brand lockup"><span class="badge"><img src="${CREST}" alt="" aria-hidden="true"></span><div>Panpacific University<small>Partnership Portal</small></div></div>`;
+/* Lockup used on white surfaces and in the app shell. */
+const lockup=()=>`<div class="brand lockup"><span class="badge"><img src="${CREST}" alt="" aria-hidden="true"></span><div>Panpacific University<small>Partnership Portal</small></div></div>`;
 function notify(msg){const t=$('#toast');t.textContent=msg;t.style.display='block';clearTimeout(notify.timer);notify.timer=setTimeout(()=>t.style.display='none',4500)}
 const check=r=>{if(r.error){const e=Error(r.error.message);e.code=r.error.code;e.details=r.error.details;throw e}return r.data};
 // Turn Postgres/PostgREST failures into instructions the operator can act on.
@@ -24,7 +30,30 @@ function profileFix(){
  return {sql,h:`Your login <b>${esc(mail)}</b> is valid, but <code>profiles</code> has no row for it, so the portal has no role to sign you in with.<ol style="margin:8px 0 0;padding-left:20px"><li>Open <b>Supabase → SQL Editor</b>.</li><li>Paste this statement — already filled in with your account — and press <b>Run</b>:<code style="display:block;margin-top:6px">${esc(sql)}</code></li><li>Return here and press <b>Reload page</b>.</li></ol><p style="margin-top:10px"><small>Row level security deliberately blocks creating profiles from the browser, so this one-time step must be done in the SQL Editor.</small></p>`}}
 function fail(e){const x=explain(e);const a=document.getElementById('app');a.className='errpage';a.innerHTML=`<div class="card errcard">${brand()}<h1>${esc(x.t)}</h1><p>${x.h}</p><div class="actions">${x.sql?'<button class="primary" id="copysql">Copy SQL</button>':''}<button class="${x.sql?'':'primary'}" onclick="location.reload()">Reload page</button></div>${e?.code?`<p class="muted"><small>Technical detail: ${esc(String(e.code))} · ${esc(String(e.message||''))}</small></p>`:''}</div>`;$('#toast').style.display='none';const c=$('#copysql');if(c)c.onclick=()=>{navigator.clipboard?.writeText(x.sql).then(()=>notify('SQL copied. Paste it into the Supabase SQL Editor.'),()=>notify('Copy failed — select the SQL text manually.'))}}
 const options=(arr,v)=>arr.map(x=>`<option ${x===v?'selected':''}>${esc(x)}</option>`).join('');
-function login(){app.innerHTML=`<div class="login"><section class="hero">${brand()}<div class="hero-copy"><p class="eyebrow">Stronger connections. Shared opportunities.</p><h1>Building<br>partnerships.<br>Creating<br>possibilities.</h1><p class="hero-lead">One dedicated space for university partnerships, agreements and monitoring.</p></div><small class="hero-foot">Partnership Management and Monitoring System · Panpacific University</small></section><section class="loginform"><form id="login"><p class="welcome">Welcome to Panpacific University</p><h1>Welcome back.</h1><p class="intro">Sign in to your partnership portal.</p><div class="notice"><b>One login for everyone</b>Every account opens the workspace assigned to its role.</div><label>University email<input name="email" type="email" required autocomplete="username"></label><label>Password<input name="password" type="password" required autocomplete="current-password"></label><button class="primary">Log in</button><p class="legal">Accounts are created by administrators, not through public registration.</p></form></section></div>`;$('#login').onsubmit=async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;try{const f=new FormData(e.target);check(await s.auth.signInWithPassword({email:f.get('email'),password:f.get('password')}));await start()}catch(err){notify(err.message)}finally{b.disabled=false}}}
+function login(){
+ const savedEmail=localStorage.getItem('pu.email')||'';
+ app.className='';app.innerHTML=`<div class="login"><section class="hero">
+  <div class="hero-brand">${lockupLight()}</div>
+  <div class="hero-copy"><p class="eyebrow">Stronger connections. Shared opportunities.</p><h1>Building<br>partnerships.<br>Creating<br>possibilities.</h1><p class="hero-lead">One dedicated space for university partnerships, agreements and monitoring.</p></div>
+  <small class="hero-foot">Partnership Management and Monitoring System · Panpacific University</small>
+ </section><section class="loginform"><form id="login">
+  <div class="card-brand">${lockup()}</div>
+  <p class="welcome">Welcome to Panpacific University</p>
+  <h1 class="signin-title">Welcome back.</h1>
+  <p class="intro">Sign in to your partnership portal.</p>
+  <div class="notice"><b>One login for everyone</b><span>Every account opens the workspace assigned to its role.</span></div>
+  <label>University email<input name="email" type="email" required autocomplete="username" autocapitalize="none" spellcheck="false" value="${esc(savedEmail)}"></label>
+  <label>Password<input name="password" type="password" required autocomplete="current-password"></label>
+  <button class="primary">Log in</button>
+  <p class="legal">Accounts are created by administrators, not through public registration.</p>
+ </form></section></div>`;
+ const f=$('#login');
+ f.onsubmit=async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;const fd=new FormData(e.target);
+  try{const email=String(fd.get('email')).trim();check(await s.auth.signInWithPassword({email,password:fd.get('password')}));localStorage.setItem('pu.email',email);await start()}
+  catch(err){notify(/invalid login/i.test(err.message)?'Wrong email or password. Accounts are made by an administrator.':err.message)}
+  finally{b.disabled=false}};
+}
+
 async function start(){try{const {data:{session}}=await s.auth.getSession();if(!session){login();return}me=session.user;profile=check(await s.from('profiles').select('*').eq('id',session.user.id).single());if(!profile.active){await s.auth.signOut();login();throw Error('Account deactivated')}page=profile.role==='admin'?'Accounts':'Dashboard';await render()}catch(e){fail(e)}}
 async function load(){if(profile.role==='admin')return;[records,departments]=await Promise.all([s.from('moa_status').select('*').order('id',{ascending:false}).then(check),s.from('departments').select('*').order('name').then(check)]);days=check(await s.from('settings').select('days').eq('id',1).single()).days;departments=departments.map(x=>x.name)}
 function nav(){return [...(profile.role==='admin'?[]:['Dashboard','Partnerships','Alerts','Reports',...(edit()?['Archives']:[])]),...(accounts()?['Accounts','Activity logs']:[]),...(superUser()?['Settings']:[])]}
