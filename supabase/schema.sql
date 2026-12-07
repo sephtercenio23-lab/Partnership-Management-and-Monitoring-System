@@ -34,3 +34,13 @@ create policy file_read on storage.objects for select to authenticated using(buc
 create policy file_add on storage.objects for insert to authenticated with check(bucket_id='moa-documents' and public.my_role() in ('staff','super_admin'));
 -- Status and alerts are evaluated against the current Manila date on each read; no stale stored status.
 create view public.moa_status with (security_invoker=true) as select m.*,case when expiry<(now() at time zone 'Asia/Manila')::date then 'Inactive' else 'Active' end as status, expiry between (now() at time zone 'Asia/Manila')::date and (now() at time zone 'Asia/Manila')::date+s.days as expiring from public.moas m cross join public.settings s;
+
+-- RLS policies do not grant SQL privileges; these grants let the authenticated
+-- browser client issue the queries that RLS then restricts by role.
+grant usage on schema public to authenticated;
+grant select on public.profiles, public.departments, public.settings, public.moas, public.audit_logs to authenticated;
+grant select on public.moa_status to authenticated;
+grant insert,update on public.moas to authenticated;
+grant insert on public.departments to authenticated;
+grant update on public.settings to authenticated;
+grant usage on sequence public.moas_id_seq to authenticated;
