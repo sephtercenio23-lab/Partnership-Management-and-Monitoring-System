@@ -13,7 +13,25 @@
 <link rel="stylesheet" href="brand.css">
 <script type="module" src="app.js"></script>
 </head><body>
-<div id="app">Loading…</div>
+<div id="app"><div class="startup" id="startup" role="status" aria-live="polite">
+  <div class="startup-card">
+    <span class="badge"><img src="pu-crest.png" alt=""></span>
+    <h1>Panpacific University</h1>
+    <p>Partnership Portal</p>
+    <span class="startup-spinner" aria-hidden="true"></span>
+    <p id="startup-message">Loading your workspace…</p>
+    <button id="startup-retry" type="button" onclick="location.reload()" hidden>Reload page</button>
+    <noscript><p>JavaScript is required to open the portal. Please enable it and reload.</p></noscript>
+  </div>
+</div></div>
+<script>
+setTimeout(function () {
+  var startup = document.getElementById('startup');
+  if (!startup) return;
+  document.getElementById('startup-message').textContent = 'This is taking longer than expected. Check your connection and try again.';
+  document.getElementById('startup-retry').hidden = false;
+}, 20000);
+</script>
 <dialog id="modal"></dialog>
 <div id="toast" role="status" aria-live="polite"></div>
 </body></html>
