@@ -27,7 +27,26 @@ The official Panpacific University logo is installed. Files in `public/`:
 | `pu-crest.png` | Square crest badge used in the app header/sidebar and the sign-in lockups |
 | `favicon.png` | 256×256 transparent-square tile built from the crest, used as favicon and Apple touch icon |
 
-If a logo file is missing the UI falls back to a gold **PU** tile, so nothing breaks. Brand colours live in the `:root` block of `public/brand.css` (`--pu-green:#206a45`, `--pu-blue:#26306f`, sampled from the logo, plus the UI `--navy`/`--blue`/`--gold`). The sign-in screen follows the approved design: navy gradient hero with the crest lockup, headline and footer on the left, and the white sign-in card on the right. Keep this file sizes small; the current assets total under 80 KB.
+If a logo file is missing the UI falls back to a gold **PU** tile, so nothing breaks.
+
+**Colour scheme and navigation** are taken from the Scholarship portal front end
+(https://github.com/sephtercenio23-lab/Scholarship-website) so the two systems look
+like one product. The tokens live in the `:root` block of `public/style.css` and
+match that repo exactly:
+
+```css
+--green:#38761d; --green-dark:#2c5c16; --heading:#1b4557; --text:#1c4587;
+--bg:#f5f8f3; --card:#fff; --accent:#f4b183; --border:#e1e8dd;
+--muted:#6b7a8f;  --danger:#c0392b;    --radius:10px;
+```
+
+Typography is **Poppins** (Google Fonts, needs internet; falls back to the
+system UI font offline). The navigation bar is a clone of that project's
+`css/sidebar.css`: fixed 260 px gradient sidebar (heading blue → dark green),
+white logo tile, pill-shaped links with Tabler-style icons, the active link
+filled green, a collapse toggle at 78 px, a bottom user chip with initials, and
+the fixed 44 px mobile bar. Icons are inline SVG (no icon font needed). Do not
+copy credentials from that repository — only its styling.
 
 ## 5. Troubleshooting
 

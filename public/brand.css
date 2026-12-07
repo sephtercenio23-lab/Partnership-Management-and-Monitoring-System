@@ -1,37 +1,6 @@
-/* Panpacific University brand overrides. Colours sampled from the official logo. */
-:root{
-  --pu-green:#206a45;
-  --pu-green-dark:#185438;
-  --pu-blue:#26306f;
-  --navy:#142c49;
-  --blue:#245b86;
-  --gold:#e8b65c;
-}
-
-/* Close/print affordances */
-button:disabled{opacity:.55;cursor:not-allowed}
-dialog form{display:grid;gap:12px}
-input,select{max-width:100%}
-.table-wrap{overflow:auto;background:white;border-radius:10px}
-[hidden]{display:none!important}
-.card{background:white;border:1px solid var(--line);border-radius:12px;padding:18px;margin-bottom:12px}
-.content{padding:24px;min-width:0}
-.topbar{display:flex;justify-content:space-between;align-items:center;padding:16px 24px;background:white;border-bottom:1px solid var(--line)}
-.sidebar nav button{display:block;width:100%;text-align:left;margin:5px 0;color:inherit;background:transparent;border-color:transparent}
-.sidebar nav button.selected{background:#ffffff26;color:#fff;box-shadow:inset 3px 0 var(--gold)}
-.sidebar #logout{margin-top:20px}
-@media print{aside,header,button,.filters,.hero,.loginform{display:none!important}main{margin:0!important}body{background:white!important}}
-@media(min-width:801px){#menu{display:none}}
-
-/* Setup / error screen */
-#app.errpage{min-height:100dvh;display:grid;place-items:center;padding:24px;background:var(--bg)}
-#app.errpage .errcard{max-width:660px;width:100%;display:grid;gap:10px;justify-items:start;padding:26px}
-#app.errpage .errcard .brand{margin-bottom:6px}
-#app.errpage .errcard .brand .logo{width:42px}
-#app.errpage h1{font-size:23px;margin:0;letter-spacing:-.01em}
-#app.errpage p{margin:0;line-height:1.6;color:#3d5568}
-#app.errpage ol{color:#3d5568;line-height:1.6}
-#app.errpage code{background:#eef3f8;border-radius:6px;padding:3px 7px;font-size:12.5px;word-break:break-word;color:#17324e}
-#app.errpage code[style]{padding:10px 12px;border:1px solid #dbe3ec;line-height:1.5;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
-#app.errpage .primary{justify-self:start}
-#app.errpage small{color:var(--muted);word-break:break-word}
+/* Brand asset mappings. Palette lives in style.css (same tokens as the
+   Scholarship portal). This file only holds asset-specific tweaks. */
+.brand .logo{width:44px;height:auto;flex:none;display:block}
+.hero-brand .badge{width:56px;height:48px;border-radius:9px}
+.loginform .card-brand .badge{width:44px;height:38px;border-radius:8px}
+.sidebar-brand .badge{width:50px;height:42px}

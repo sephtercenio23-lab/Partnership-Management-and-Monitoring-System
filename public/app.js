@@ -32,17 +32,17 @@ function login(){
  const savedEmail=localStorage.getItem('pu.email')||'';
  app.className='';app.innerHTML=`<div class="login"><section class="hero">
   <div class="hero-brand">${lockupLight()}</div>
-  <div class="hero-copy"><p class="eyebrow">Stronger connections. Shared opportunities.</p><h1>Building<br>partnerships.<br>Creating<br>possibilities.</h1><p class="hero-lead">One dedicated space for university partnerships, agreements and monitoring.</p></div>
-  <small class="hero-foot">Partnership Management and Monitoring System · Panpacific University</small>
+  <div class="hero-copy"><span class="eyebrow">STRONGER CONNECTIONS</span><h1>Building<br>partnerships.<br>Creating<br>possibilities.</h1><p class="hero-lead">A dedicated space for university partnerships, agreements and monitoring.<br>MOA records. Renewal alerts. Reports.</p></div>
+  <small class="hero-foot">Partnership Portal &middot; Panpacific University</small>
  </section><section class="loginform"><form id="login">
   <div class="card-brand">${lockup()}</div>
   <p class="welcome">Welcome to Panpacific University</p>
   <h1 class="signin-title">Welcome back.</h1>
   <p class="intro">Sign in to your partnership portal.</p>
   <div class="notice"><b>One login for everyone</b><span>Every account opens the workspace assigned to its role.</span></div>
-  <label>University email<input name="email" type="email" required autocomplete="username" autocapitalize="none" spellcheck="false" value="${esc(savedEmail)}"></label>
-  <label>Password<input name="password" type="password" required autocomplete="current-password"></label>
-  <button class="primary">Log in</button>
+  <div class="form-group"><label>University Email</label><input name="email" type="email" required autocomplete="username" autocapitalize="none" spellcheck="false" value="${esc(savedEmail)}" placeholder="you@panpacificu.edu.ph"></div>
+  <div class="form-group"><label>Password</label><input name="password" type="password" required autocomplete="current-password"></div>
+  <button type="submit" class="primary">Log In</button>
   <p class="legal">Accounts are created by administrators, not through public registration.</p>
  </form></section></div>`;
  const f=$('#login');
@@ -52,10 +52,53 @@ function login(){
   finally{b.disabled=false}};
 }
 
+async function signOut(){try{await s.auth.signOut()}catch(e){}records=[];profile=null;me=null;document.body.classList.remove('open','sidebar-collapsed');login()}
+
 async function start(){try{const {data:{session}}=await s.auth.getSession();if(!session){login();return}me=session.user;profile=check(await s.from('profiles').select('*').eq('id',session.user.id).single());if(!profile.active){await s.auth.signOut();login();throw Error('Account deactivated')}page=profile.role==='admin'?'Accounts':'Dashboard';await render()}catch(e){fail(e)}}
 async function load(){if(profile.role==='admin')return;[records,departments]=await Promise.all([s.from('moa_status').select('*').order('id',{ascending:false}).then(check),s.from('departments').select('*').order('name').then(check)]);days=check(await s.from('settings').select('days').eq('id',1).single()).days;departments=departments.map(x=>x.name)}
+const PAGES={
+ Dashboard:{icon:'dashboard'},Partnerships:{icon:'award'},Alerts:{icon:'bell'},Reports:{icon:'report'},Archives:{icon:'archive'},
+ Accounts:{icon:'users'},'Activity logs':{icon:'history'},Settings:{icon:'settings'}};
+const ICONS={
+ dashboard:'<path d="M3 3h7v7H3zM14 3h7v4h-7zM14 10h7v11h-7zM3 13h7v8H3z"/>',
+ award:'<circle cx="12" cy="9" r="5.5"/><path d="M8.2 13.4 7 21l5-2.6L17 21l-1.2-7.6"/>',
+ bell:'<path d="M18 9a6 6 0 1 0-12 0c0 5-2 6-2 6h16s-2-1-2-6"/><path d="M10.5 20a2 2 0 0 0 3 0"/>',
+ report:'<path d="M14 3H6.5A1.5 1.5 0 0 0 5 4.5v15A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5V8z"/><path d="M14 3v5h5"/><path d="M9 13v4M12 11v6M15 14v3"/>',
+ archive:'<path d="M3 8h18v12H3z"/><path d="M2 3h20v5H2zM10 12h4"/>',
+ users:'<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M17 5.5a3.5 3.5 0 0 1 0 7M18 14.5a6.5 6.5 0 0 1 3.5 5.5"/>',
+ history:'<path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1"/><path d="M3 3v5h5"/><path d="M12 8v4.5l3 1.8"/>',
+ settings:'<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-2.9 1.2v.17a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 8 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 3.5 15a1.7 1.7 0 0 0-1.55-1H1.8a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 3.5 9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 8 4.6a1.7 1.7 0 0 0 1-1.55V2.8a2 2 0 1 1 4 0v.09A1.7 1.7 0 0 0 14 4.6a1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9v.09a1.7 1.7 0 0 0 1.55 1h.17a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.63 1z"/>',
+ logout:'<path d="M9 21H5.5A1.5 1.5 0 0 1 4 19.5v-15A1.5 1.5 0 0 1 5.5 3H9"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/>',
+ menu:'<path d="M3 6h18M3 12h18M3 18h18"/>',
+ close:'<path d="M18 6 6 18M6 6l12 12"/>',
+ sidebar:'<path d="M3 4h18v16H3z"/><path d="M9 4v16"/>',
+ key:'<circle cx="8" cy="16" r="4.5"/><path d="m11.5 12.5 8-8M17 7l2.5 2.5M19.5 4.5 22 7"/>',
+ user:'<circle cx="12" cy="8" r="4"/><path d="M4.5 21a7.5 7.5 0 0 1 15 0"/>',
+ refresh:'<path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1"/><path d="M3 3v5h5"/>'};
+const icon=(n,cls='')=>`<svg class="ico${cls?' '+cls:''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n]||''}</svg>`;
 function nav(){return [...(profile.role==='admin'?[]:['Dashboard','Partnerships','Alerts','Reports',...(edit()?['Archives']:[])]),...(accounts()?['Accounts','Activity logs']:[]),...(superUser()?['Settings']:[])]}
-async function render(){try{await load();app.className='';app.innerHTML=`<div class="shell"><aside class="sidebar">${brand()}<nav>${nav().map(n=>`<button data-page="${n}" class="${page===n?'selected':''}">${n}</button>`).join('')}</nav><button id="logout">Sign out</button></aside><main class="main"><header class="topbar"><button id="menu" aria-label="Toggle menu">☰</button><div><b>${esc(profile.name)}</b><br><small>${roles[profile.role]}</small></div></header><section class="content"><h1>${page}</h1><div id="view"></div></section></main></div>`;document.querySelectorAll('[data-page]').forEach(b=>b.onclick=()=>{page=b.dataset.page;document.body.classList.remove('open');render()});$('#menu').onclick=()=>document.body.classList.toggle('open');$('#logout').onclick=async()=>{await s.auth.signOut();records=[];profile=null;me=null;document.body.classList.remove('open');login()};await view()}catch(e){notify(e.message)}}
+const initials=n=>String(n||'?').trim().split(/\s+/).slice(0,2).map(w=>w[0]||'').join('').toUpperCase()||'?'
+async function render(){try{await load();app.className='';
+ const links=nav().map(n=>`<button type="button" class="sidebar-link${page===n?' active':''}" data-page="${n}" title="${n}">${icon(PAGES[n]?.icon||'dashboard')}<span class="nav-label">${n}</span></button>`).join('');
+ const collapsed=localStorage.getItem('pu.nav')==='collapsed';
+ document.body.classList.toggle('sidebar-collapsed',collapsed);
+ app.innerHTML=`<div class="shell"><nav class="sidebar" id="sidebar" aria-label="Main navigation">
+  <div class="sidebar-top"><a class="sidebar-brand" href="#" id="home">${lockup()}</a><button type="button" class="sidebar-mobile-close" id="sidebarClose" aria-label="Close menu">${icon('close')}</button></div>
+  <div class="sidebar-nav">${links}</div>
+  <div class="sidebar-bottom"><button type="button" class="nav-user signout" id="logout" title="Sign out"><span class="nav-avatar">${esc(initials(profile.name))}</span><span class="nav-user-text"><b class="nav-user-name">${esc(profile.name)}</b><small>${esc(roles[profile.role])}</small></span>${icon('logout','chevron')}</button></div>
+ </nav>
+ <button type="button" class="sidebar-toggle" id="sidebarToggle" aria-label="Collapse navigation">${icon('sidebar')}</button>
+ <div class="sidebar-toggle-bar"><div class="brand-mini">${icon('award')}<span>Partnership Portal</span></div><button type="button" class="sidebar-toggle" id="sidebarToggleMobile" aria-label="Open navigation">${icon('menu')}</button></div>
+ <main class="page-main"><div class="page-top"><div><div class="eyebrow">Panpacific University partnership portal</div><h1>${page}</h1></div></div><section class="content"><div id="view"></div></section></main></div>`;
+ document.querySelectorAll('[data-page]').forEach(b=>b.onclick=()=>{page=b.dataset.page;render()});
+ $('#menu')&&($('#menu').onclick=()=>document.body.classList.toggle('open'));
+ $('#home').onclick=e=>{e.preventDefault();page=profile.role==='admin'?'Accounts':'Dashboard';render()};
+ $('#logout').onclick=()=>{if(confirm('Sign out of the partnership portal?'))signOut()};
+ $('#sidebarToggle').onclick=()=>{const c=document.body.classList.toggle('sidebar-collapsed');localStorage.setItem('pu.nav',c?'collapsed':'open');document.getElementById('sidebar').classList.toggle('collapsed',c)};
+ document.getElementById('sidebar').classList.toggle('collapsed',collapsed);
+ $('#sidebarToggleMobile').onclick=()=>document.getElementById('sidebar').classList.add('mobile-open');
+ $('#sidebarClose').onclick=()=>document.getElementById('sidebar').classList.remove('mobile-open');
+ await view()}catch(e){notify(e.message)}}
 function dialog(title,body,submit){modal.innerHTML=`<form id="form"><h2>${title}</h2>${body}<div class="actions"><button type="button" id="close">Close</button>${submit?'<button class="primary">Save</button>':''}</div></form>`;$('#close').onclick=()=>modal.close();$('#form').onsubmit=async e=>{e.preventDefault();if(!submit)return;const b=e.submitter;b.disabled=true;try{await submit(new FormData(e.target));modal.close();await render();notify('Saved successfully')}catch(err){notify(err.message)}finally{b.disabled=false}};modal.showModal()}
 function recordForm(r={}){dialog(r.id?'Update agreement':'Add agreement',`<label>Partner name<input name="name" required value="${esc(r.name)}"></label><label>Department<select name="dept">${options(departments,r.dept)}</select></label><label>Category<select name="category">${options(['Local','International'],r.category)}</select></label><label>Date signed<input type="date" name="signed" required value="${esc(r.signed)}"></label><label>Expiration date<input type="date" name="expiry" required value="${esc(r.expiry)}"></label><label>Optional signed MOA (PDF, max 10 MB)<input type="file" name="file" accept="application/pdf"></label>`,async f=>{const data=Object.fromEntries(f);const file=data.file;delete data.file;if(file?.size){const path=crypto.randomUUID()+'.pdf';check(await s.storage.from('moa-documents').upload(path,file,{contentType:'application/pdf'}));data.file_path=path}check(await (r.id?s.from('moas').update(data).eq('id',r.id):s.from('moas').insert(data)))})}
 function detail(r){dialog('Agreement details',`<p><b>${esc(r.name)}</b></p><p>${esc(r.dept)} · ${esc(r.category)}</p><p>Signed: ${esc(r.signed)} | Expires: ${esc(r.expiry)}</p><p>Status: ${r.status}</p><h3>Renewal history</h3>${(r.history||[]).map(h=>`<p>${esc(h.signed)} – ${esc(h.expiry)}</p>`).join('')||'<p>No previous dates.</p>'}${r.file_path?'<button type="button" id="file">Open signed MOA</button>':''}`);if(r.file_path)$('#file').onclick=async()=>{try{const a=check(await s.storage.from('moa-documents').createSignedUrl(r.file_path,60));location.href=a.signedUrl}catch(e){notify(e.message)}}}
