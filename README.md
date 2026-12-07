@@ -6,7 +6,7 @@ Vercel + Supabase full-stack starter. Static responsive HTML/CSS/JS, Supabase Au
 1. Create a NEW Supabase project at https://supabase.com/dashboard. Do not reuse the scholarship database.
 2. In SQL Editor run `supabase/schema.sql` once, as the project database owner. Ensure it completes without errors. The file is idempotent, so it is also the repair script: re-running it keeps your data and restores any missing table privileges. Optionally run `supabase/seed-demo.sql` once for 150 fictional agreements.
 3. In Authentication settings enable email/password and disable public signups. In Authentication > Users create your first user with a strong password and confirmed email. Copy the user's UUID.
-4. In SQL Editor run the following after replacing the placeholders with the actual UUID and email:
+4. In SQL Editor run the following after replacing the placeholders with the actual UUID and email (`supabase/add-first-admin.sql` does the same thing and also repairs broken profiles):
    ```sql
    insert into public.profiles(id,name,email,role) values ('YOUR-USER-UUID','System Administrator','YOUR-EMAIL','super_admin');
    ```
@@ -28,7 +28,7 @@ The original GitHub clone failed due to unavailable network access in the build 
 | `permission denied for table profiles` (42501) in the browser, or a 403 on `/rest/v1/profiles` | RLS policies restrict rows but the `authenticated` role was never granted table privileges | SQL Editor → run `supabase/fix-client-permissions.sql` (or re-run `schema.sql`). Both print a verification table where every row shows `can_select = true`. |
 | `syntax error at or near "npm"` (42601) in the SQL Editor | `npm run check` is a local terminal command, not SQL | Run it on your computer in the repository root; the SQL Editor only accepts SQL. |
 | `relation "public.profiles" does not exist` (42P01) | `schema.sql` was never run | Run all of `supabase/schema.sql`. |
-| Site shows "This account has no profile" | Signed-in user has no `profiles` row | Run the `insert into public.profiles ...` statement from step 4. |
+| Site shows "This account has no profile" (console: `PGRST116` / `Cannot coerce the result to a single JSON object`) | Signed-in user has no `profiles` row | Press **Copy SQL** on that page and run it in the SQL Editor, or run `supabase/add-first-admin.sql` with your email. |
 
 The page itself now explains these database errors on screen instead of showing a blank page, so you can always tell what is missing. See `supabase/README.md` for details.
 

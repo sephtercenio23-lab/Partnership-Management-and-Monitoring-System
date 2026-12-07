@@ -34,6 +34,22 @@ running `schema.sql` again works too.
 Afterwards the last query in either file prints a table where **every row shows
 `can_select = true`** — that is your confirmation.
 
+## Error: `This account has no profile` / `PGRST116`
+
+The site says *This account has no profile* (console detail:
+`Cannot coerce the result to a single JSON object`) and offers a **Copy SQL**
+button.
+
+Reason: your email/password login is valid, but `public.profiles` has no row for
+that user id, so the portal cannot resolve your role. RLS intentionally forbids
+creating profiles from the browser.
+
+Fix: open the page, press **Copy SQL**, and run that statement in
+**Supabase → SQL Editor**. Or run `add-first-admin.sql` from this folder and
+replace `YOUR-EMAIL@pu.edu.ph` with your account's email. The script is
+idempotent and also repairs a deactivated or downgraded profile. Its final
+`select` lists every profile with `role`, `active` and `has_login`.
+
 ## Error: `syntax error at or near "npm"` (42601)
 
 `npm run check` is a command for **your own computer's terminal**, not for the
