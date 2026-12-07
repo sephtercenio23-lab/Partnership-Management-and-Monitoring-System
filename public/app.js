@@ -1,4 +1,6 @@
 import {createClient} from 'https://esm.sh/@supabase/supabase-js@2.49.4';
+import {injectSpeedInsights} from 'https://esm.sh/@vercel/speed-insights@2.1.1';
+injectSpeedInsights();
 const $=s=>document.querySelector(s), app=$('#app'), modal=$('#modal');
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const roles={dean:'Dean / Department Head',staff:'Authorized Staff',admin:'Admin',super_admin:'Super Admin'};
