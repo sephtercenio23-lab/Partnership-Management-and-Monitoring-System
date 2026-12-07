@@ -74,17 +74,11 @@ input:focus,select:focus{outline:none;border-color:var(--green);box-shadow:0 0 0
 /* ============================================================================
    Sidebar / navigation bar — copied from css/sidebar.css of the scholarship app
    ============================================================================ */
-body.has-sidebar{margin-left:260px;transition:margin-left .3s ease;min-height:100vh;display:flex;flex-direction:column}
-body.has-sidebar .page-main{flex:1 0 auto;width:100%}
-body.has-sidebar.sidebar-collapsed{margin-left:78px}
-
-.shell{min-height:100dvh}
-/* The sidebar is a fixed rail. It never sits inside the flow of the content,
-   so it can never overlap or clip the page (the previous layout did, because
-   .shell was a flex/block container and <main> rendered underneath it). */
+/* Reserve space for the fixed rail in the shell, not in the centered main.
+   This applies to every signed-in page and leaves the sign-in screen untouched. */
+.shell{min-height:100dvh;padding-left:260px;transition:padding-left .3s ease}
+body.sidebar-collapsed .shell{padding-left:78px}
 .sidebar{width:260px;height:100dvh;background:linear-gradient(180deg,var(--heading) 0%,var(--green-dark) 100%);display:flex;flex-direction:column;position:fixed;top:0;left:0;z-index:500;overflow:hidden;transition:width .3s ease,transform .3s ease;box-shadow:4px 0 20px rgba(27,69,87,.2)}
-.page-main{margin-left:260px;transition:margin-left .3s ease}
-body.sidebar-collapsed .page-main{margin-left:78px}
 .sidebar-top{display:flex;align-items:center;border-bottom:1px solid rgba(255,255,255,.08);flex-shrink:0}
 .sidebar-brand{display:flex;align-items:center;gap:12px;padding:24px 18px;white-space:nowrap;color:#fff;flex:1;min-width:0}
 .sidebar-brand .brand{color:#fff}
@@ -212,7 +206,7 @@ dialog form{display:grid;gap:14px}
  .hero h1{font-size:36px}
 }
 @media(max-width:900px){
- body.has-sidebar,body.has-sidebar.sidebar-collapsed{margin-left:0;padding-top:44px}
+ .shell,body.sidebar-collapsed .shell{padding:44px 0 0}
  /* off-canvas on small screens: the rail is hidden until the hamburger opens it */
  .sidebar,.sidebar.collapsed{width:100%;max-width:320px;height:100dvh;transform:translateX(-100%);z-index:2000;box-shadow:4px 0 24px rgba(0,0,0,.35)}
  .sidebar.collapsed .sidebar-brand .brand>div,.sidebar.collapsed .nav-label,.sidebar.collapsed .nav-user-text{display:block}
@@ -220,7 +214,6 @@ dialog form{display:grid;gap:14px}
  .sidebar.collapsed .sidebar-link{padding:12px 16px;margin:2px 12px}
  .sidebar.mobile-open{transform:translateX(0);overflow-y:auto}
  body.nav-open::after{content:'';position:fixed;inset:0;background:rgba(11,34,27,.5);z-index:1900}
- .page-main,.page-main{margin-left:0}
  .sidebar-toggle-bar{position:fixed;top:0;left:0;right:0;height:44px;display:flex;align-items:center;padding:4px 16px;background:linear-gradient(90deg,var(--heading) 0%,var(--green-dark) 100%);box-shadow:0 2px 8px rgba(27,69,87,.35);z-index:1500}
  .sidebar-toggle-bar .brand-mini{display:flex;align-items:center;gap:8px;color:#fff;font-size:13px;font-weight:600;margin-right:auto}
  .sidebar-toggle-bar .brand-mini .ico{width:20px;height:20px}
@@ -276,7 +269,8 @@ dialog form{display:grid;gap:14px}
 
 @media print{
  .sidebar,.sidebar-toggle,.sidebar-toggle-bar,.actions,.filters,.footer,.hero,.loginform,.page-top .eyebrow{display:none!important}
- body,body.has-sidebar{margin-left:0!important;padding-top:0!important;background:#fff}
+ body{background:#fff}
+ .shell,body.sidebar-collapsed .shell{padding:0}
  .page-main{padding:0;max-width:none}
  .card,.table-wrap{border:0;box-shadow:none}
  table{white-space:normal}
