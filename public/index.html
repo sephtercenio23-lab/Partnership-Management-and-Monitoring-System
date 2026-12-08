@@ -32,6 +32,8 @@ setTimeout(function () {
   document.getElementById('startup-retry').hidden = false;
 }, 20000);
 </script>
-<dialog id="modal"></dialog>
+<!-- Rendered at the root of <body> so no parent transform/overflow can break
+     position:fixed. The forgot-password dialog and the record forms use it. -->
+<div id="modal" class="modal-overlay" role="presentation" hidden></div>
 <div id="toast" role="status" aria-live="polite"></div>
 </body></html>

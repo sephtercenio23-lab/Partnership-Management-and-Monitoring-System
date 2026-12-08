@@ -1,0 +1,65 @@
+import {createClient} from '@supabase/supabase-js';
+
+/* ============================================================================
+   Server-side MOA validation.
+   The browser form checks are only for UX, so the same rules are repeated here:
+   required fields, the Local/International category, date-only values, the
+   expiration ordering, the partner name length and the PDF attachment. Status
+   is never accepted from the client — the status view computes it from the
+   current Philippine date on every read.
+   ============================================================================ */
+const NAME_RE=/^[A-Za-zÀ-ÖØ-öø-ÿ0-9][A-Za-zÀ-ÖØ-öø-ÿ0-9 .,'&()\/#+-]*$/;
+const DATE_RE=/^\d{4}-\d{2}-\d{2}$/;
+const clean=v=>String(v??'').replace(/[\u0000-\u001f\u007f<>]/g,'').trim().replace(/\s+/g,' ');
+
+function bad(message){const e=Error(message);e.status=400;return e}
+const todayPH=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Manila',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+const isDate=v=>DATE_RE.test(v)&&!Number.isNaN(Date.parse(v+'T00:00:00Z'));
+
+function validateMoa(b){
+  const name=clean(b.name), dept=clean(b.dept), category=clean(b.category);
+  const signed=String(b.signed||'').trim(), expiry=String(b.expiry||'').trim();
+  if(!name)throw bad('Choose or type a partner name.');
+  if(name.length>160)throw bad('Partner name is too long.');
+  if(!NAME_RE.test(name))throw bad('Partner name contains unsupported characters.');
+  if(!dept)throw bad('Choose a department.');
+  if(!['Local','International'].includes(category))throw bad('Choose Local or International.');
+  if(!isDate(signed))throw bad('Choose the date signed.');
+  if(signed>todayPH())throw bad('The date signed cannot be in the future.');
+  if(expiry&&!isDate(expiry))throw bad('Choose a valid expiration date.');
+  if(expiry&&expiry<signed)throw bad('Expiration date cannot be earlier than the date signed.');
+  if(b.file_path!=null&&!/^[A-Za-z0-9._-]+\.pdf$/i.test(String(b.file_path)))throw bad('The attachment must be a PDF.');
+  return {name,dept,category,signed,expiry:expiry||null,file_path:b.file_path??null};
+}
+
+export default async function handler(req,res){
+ if(req.method!=='POST')return res.status(405).json({error:'Method not allowed'});
+ try{
+  const token=req.headers.authorization?.match(/^Bearer (.+)$/)?.[1];if(!token)return res.status(401).json({error:'Sign in required'});
+  const s=createClient(process.env.SUPABASE_URL,process.env.SUPABASE_SECRET_KEY,{auth:{persistSession:false,autoRefreshToken:false}});
+  const {data:{user},error}=await s.auth.getUser(token);if(error||!user)return res.status(401).json({error:'Invalid session'});
+  const {data:actor}=await s.from('profiles').select('*').eq('id',user.id).single();
+  /* Only the Authorized Staff and the Super Admin may add or update records. */
+  if(!actor?.active||!['staff','super_admin'].includes(actor.role))return res.status(403).json({error:'Forbidden'});
+  const b=typeof req.body==='string'?JSON.parse(req.body):(req.body||{});
+  const action=b.action==='update'?'update':'create';
+  const row=validateMoa(b);
+  let id=b.id;
+  if(action==='update'){
+    const {data:existing}=await s.from('moas').select('*').eq('id',id).single();
+    if(!existing)return res.status(404).json({error:'Record not found'});
+    if(existing.archived)return res.status(403).json({error:'Archived records cannot be edited'});
+    const up=await s.from('moas').update(row).eq('id',id);
+    if(up.error)throw up.error;
+  } else {
+    const dep=await s.from('departments').select('name').eq('name',row.dept).maybeSingle();
+    if(dep.error)throw dep.error;
+    if(!dep.data)return res.status(400).json({error:'That department no longer exists. Reload and choose another.'});
+    const ins=await s.from('moas').insert(row).select('id').single();
+    if(ins.error)throw ins.error;
+    id=ins.data.id;
+  }
+  await s.from('audit_logs').insert({actor:actor.id,kind:'moa',action:action==='update'?'Update':'Insert',detail:String(id)});
+  return res.json({ok:true,id});
+ }catch(e){return res.status(e.status||400).json({error:e.message||'Request failed'});}
+}

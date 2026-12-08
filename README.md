@@ -23,9 +23,15 @@ The official Panpacific University logo is installed. Files in `public/`:
 
 | File | Purpose |
 | --- | --- |
-| `pu-logo.png` | Full logo (crest + wordmark), transparent background — sign-in lockup and setup screens |
-| `pu-crest.png` | Square crest badge used in the app header/sidebar and the sign-in lockups |
+| `pu-logo.png` | Full logo (crest + wordmark), transparent background — documented brand asset |
+| `pu-crest.png` | Square crest badge used in the app header/sidebar and the sign-in form lockup |
+| `pu-crest-light.png` | White silhouette of the crest for the dark green sign-in panel (no white box needed) |
 | `favicon.png` | 256×256 transparent-square tile built from the crest, used as favicon and Apple touch icon |
+
+On the sign-in screen the logos are shown **as the bare image** — no white
+rounded box, background, border, shadow or padding — next to the "Panpacific
+University / Partnership Portal" text. The dark green panel uses the white
+silhouette (`pu-crest-light.png`) so the crest stays readable.
 
 If a logo file is missing the UI falls back to a gold **PU** tile, so nothing breaks.
 
@@ -48,7 +54,21 @@ filled green, a collapse toggle at 78 px, a bottom user chip with initials, and
 the fixed 44 px mobile bar. Icons are inline SVG (no icon font needed). Do not
 copy credentials from that repository — only its styling.
 
-## 5. Password reset by email
+## 5. Validation rules (client, server and database)
+| Rule | Where it is enforced |
+| --- | --- |
+| Only `@panpacificu.edu.ph` emails (trimmed, case-insensitive) | sign-in form, Forgot password, account forms → `api/accounts.js` |
+| Password: 8+ characters, 1 uppercase, 1 special character, with a live checklist | account creation, password reset (`api/accounts.js` re-checks) |
+| Sign-in shows only "Invalid email or password." | client |
+| Numbers-only fields (`inputmode="numeric"`, non-digits stripped on type/paste), letters-only names (space, hyphen, apostrophe, period), alphanumeric names and addresses | client (inline red error + red border, submit disabled) and `api/moas.js` / `api/accounts.js` |
+| MOA: partner, department, category, date signed required; expiration optional and never before the date signed; dates are `date` only | MOA form → `api/moas.js` → `moas_before()` trigger |
+| Status is never an input; it is computed from the Asia/Manila date when records are read (Active → Inactive after expiration; no expiration stays Active until marked Inactive) | `moa_status` view |
+| Text is trimmed and stripped of control characters / angle brackets before saving | client `clean()` + both API endpoints |
+
+`api/moas.js` is the server-side path for add/update MOA, so the checks are not
+only in the browser. Accounts still go through `api/accounts.js`.
+
+## 5b. Password reset by email
 The sign-in screen now has **Forgot password?**, which sends a Supabase recovery
 link. Two settings are required for the link to work:
 
@@ -79,5 +99,11 @@ the state.
 
 The page itself now explains these database errors on screen instead of showing a blank page, so you can always tell what is missing. See `supabase/README.md` for details.
 
+**Upgrading an existing project:** re-run `supabase/schema.sql` (idempotent). It
+makes the expiration date optional, adds `moas.marked_inactive`, creates the
+`partners` table (seeded from the partner names already on MOA records), adds
+`log_login()` for login audit entries, and rebuilds the `moa_status` view so a
+record with no expiration date stays Active until it is marked Inactive.
+
 ## 7. Test before using real data
-Run `npm run check` for JavaScript syntax. Verify login, account deactivation, access restrictions using direct REST calls, all roles, file upload/download, renewal history, report export, archiving, date boundaries (expiry today remains active), and mobile layout. Review RLS and serverless account endpoint with your adviser. JavaScript syntax was checked during packaging; database execution, Vercel deployment and browser integration were not tested here. Account management changes name/role/status and resets password; email changes are not implemented. Departments can be added, not renamed/deleted. Account actions and audit writes are separate requests; production requires transactional/reconciliation controls, rate limiting and operational monitoring. Report logging covers CSV and print actions, not merely opening the report page. Storage can retain orphaned uploads if a record save fails. No automatic notifications or separate scheduled task are included. The project is a functional implementation starter, not a security-certified production system. Back up data and obtain university approval before storing confidential agreements.
+Run `npm run check` for JavaScript syntax. Verify login, account deactivation, access restrictions using direct REST calls, all roles, file upload/download, renewal history, report export, archiving, date boundaries (expiry today remains active), a record with no expiration date (stays Active until marked Inactive), the forgot-password dialog on 360 / 390 / 768 / 820 / 1024 / 1440 px widths, and that no page scrolls horizontally at 360 / 768 / 1024 / 1440 px. The partner dropdown reads `partners`; if that table is missing the form still lists the names already stored on MOA records. Review RLS and serverless account endpoint with your adviser. JavaScript syntax was checked during packaging; database execution, Vercel deployment and browser integration were not tested here. Account management changes name/role/status and resets password; email changes are not implemented. Departments can be added, not renamed/deleted. Account actions and audit writes are separate requests; production requires transactional/reconciliation controls, rate limiting and operational monitoring. Report logging covers CSV and print actions, not merely opening the report page. Storage can retain orphaned uploads if a record save fails. No automatic notifications or separate scheduled task are included. The project is a functional implementation starter, not a security-certified production system. Back up data and obtain university approval before storing confidential agreements.

@@ -23,7 +23,7 @@
 do $$
 declare
   t text;
-  tables text[] := array['profiles','departments','settings','moas','audit_logs','moa_status'];
+  tables text[] := array['profiles','departments','settings','moas','partners','audit_logs','moa_status'];
 begin
   if to_regclass('public.profiles') is null then
     raise exception using
@@ -39,7 +39,7 @@ begin
       -- Anonymous visitors get nothing (no public registration).
       execute format('revoke all on public.%I from anon', t);
 
-      if t in ('profiles','audit_logs') then
+      if t in ('profiles','audit_logs','partners') then
         -- Read-only for the browser; writes go through the service-role API.
         execute format('revoke insert, update, delete on public.%I from authenticated', t);
       elsif t = 'moa_status' then
@@ -59,6 +59,9 @@ begin
   if to_regclass('public.departments') is not null then
     grant insert on public.departments to authenticated;
   end if;
+  if to_regclass('public.partners') is not null then
+    grant insert on public.partners to authenticated;
+  end if;
   if to_regclass('public.settings') is not null then
     grant update on public.settings to authenticated;
   end if;
@@ -74,6 +77,10 @@ begin
   if to_regprocedure('public.log_report()') is not null then
     revoke all on function public.log_report() from public, anon;
     grant execute on function public.log_report() to authenticated;
+  end if;
+  if to_regprocedure('public.log_login()') is not null then
+    revoke all on function public.log_login() from public, anon;
+    grant execute on function public.log_login() to authenticated;
   end if;
 
 end $$;
@@ -93,5 +100,5 @@ select c.relname as object,
 from pg_class c
 join pg_namespace n on n.oid=c.relnamespace
 where n.nspname='public'
-  and c.relname in ('profiles','departments','settings','moas','audit_logs','moa_status')
+  and c.relname in ('profiles','departments','settings','moas','partners','audit_logs','moa_status')
 order by 1;
