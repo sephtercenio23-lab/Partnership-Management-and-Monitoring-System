@@ -1,18 +1,57 @@
 import {createClient} from 'https://esm.sh/@supabase/supabase-js@2.49.4';
 import {injectSpeedInsights} from 'https://esm.sh/@vercel/speed-insights@2.1.1';
 injectSpeedInsights();
-const $=s=>document.querySelector(s), app=$('#app'), modal=$('#modal');
+const $=s=>document.querySelector(s), app=$('#app'), modalEl=$('#modal');
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const roles={dean:'Dean / Department Head',staff:'Authorized Staff',admin:'Admin',super_admin:'Super Admin'};
-let s,profile,records=[],departments=[],days=30,page='Dashboard',filter={q:'',dept:'',category:'',status:''},me=null;
+let s,profile,records=[],departments=[],partners=[],days=30,page='Dashboard',filter={q:'',dept:'',category:'',status:''},me=null;
 const edit=()=>['staff','super_admin'].includes(profile.role), accounts=()=>['admin','super_admin'].includes(profile.role), superUser=()=>profile.role==='super_admin';
 const LOGO='pu-logo.png';
 const CREST='pu-crest.png';
+/* White silhouette of the crest: the full-colour logo is unreadable on the
+   dark green panel, and the brief forbids putting it back inside a white box. */
+const CREST_LIGHT='pu-crest-light.png';
+
+/* ============================================================================
+   Shared validation rules.
+   The same rules are enforced again on the server (api/accounts.js) and in the
+   database (see supabase/schema.sql), because client checks are only for UX.
+   ============================================================================ */
+const EMAIL_RE=/^[A-Za-z0-9._%+-]+@panpacificu\.edu\.ph$/i;
+const EMAIL_MSG='Only @panpacificu.edu.ph email addresses are accepted.';
+const NAME_RE=/^[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ .'-]*$/;
+const PW_RULES=[
+  ['length',/^.{8,}$/,'8+ characters'],
+  ['upper',/[A-Z]/,'1 uppercase letter'],
+  ['special',/[^A-Za-z0-9]/,'1 special character']
+];
+const PW_RE=/^(?=.*[A-Z])(?=.*[^A-Za-z0-9]).{8,}$/;
+const emailOk=v=>EMAIL_RE.test(String(v||'').trim());
+const pwOk=v=>PW_RE.test(String(v||''));
+const pwMessage=v=>{const m=PW_RULES.filter(r=>!r[1].test(String(v||''))).map(r=>r[2]);return m.length?`Password needs ${m.join(', ')}.`:''};
+/* Trim, collapse whitespace and drop control characters / angle brackets. */
+const clean=v=>String(v??'').replace(/[\u0000-\u001f\u007f<>]/g,'').trim().replace(/\s+/g,' ');
+const ALLOWED_TEXT=/[^\wÀ-ÖØ-öø-ÿ .,'&()\/#+-]/g;
+const ALLOWED_LETTERS=/[^A-Za-zÀ-ÖØ-öø-ÿ .'-]/g;
+/* Partner names / addresses: letters and numbers plus the usual separators. */
+const PARTNER_RE=/^[A-Za-zÀ-ÖØ-öø-ÿ0-9][A-Za-zÀ-ÖØ-öø-ÿ0-9 .,'&()\/#+-]*$/;
+const ALLOWED_PARTNER=/[^A-Za-zÀ-ÖØ-öø-ÿ0-9 .,'&()\/#+-]/g;
+/* Current Philippine date as YYYY-MM-DD (status is never stored). */
+function todayPH(){
+  const p=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Manila',year:'numeric',month:'2-digit',day:'2-digit'})
+    .formatToParts(new Date()).reduce((a,x)=>(a[x.type]=x.value,a),{});
+  return `${p.year}-${p.month}-${p.day}`;
+}
+
+/* ---------- brand lockups ---------- */
 const brand=()=>`<div class="brand"><img class="logo" src="${LOGO}" alt="Panpacific University" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><span class="mark" hidden>PU</span><div>Panpacific University<small>Partnership Portal</small></div></div>`;
 /* Light lockup for dark backgrounds: the full-colour crest stays legible on navy. */
 const lockupLight=()=>`<div class="brand lockup"><span class="badge"><img src="${CREST}" alt="" aria-hidden="true"></span><div>Panpacific University<small>Partnership Portal</small></div></div>`;
 /* Lockup used on white surfaces and in the app shell. */
 const lockup=()=>`<div class="brand lockup"><span class="badge"><img src="${CREST}" alt="" aria-hidden="true"></span><div>Panpacific University<small>Partnership Portal</small></div></div>`;
+/* Sign-in lockup: the logo image only — no white tile, border, shadow or padding. */
+const signinLogo=(src,extra='')=>`<div class="brand lockup signin-brand${extra?' '+extra:''}"><img class="logo-plain" src="${src}" alt="Panpacific University crest" onerror="this.src='${CREST}'"><div>Panpacific University<small>Partnership Portal</small></div></div>`;
+
 function notify(msg){const t=$('#toast');t.textContent=msg;t.style.display='block';clearTimeout(notify.timer);notify.timer=setTimeout(()=>t.style.display='none',4500)}
 const check=r=>{if(r.error){const e=Error(r.error.message);e.code=r.error.code;e.details=r.error.details;throw e}return r.data};
 // Turn Postgres/PostgREST failures into instructions the operator can act on.
@@ -30,57 +69,259 @@ function profileFix(){
  return {sql,h:`Your login <b>${esc(mail)}</b> is valid, but <code>profiles</code> has no row for it, so the portal has no role to sign you in with.<ol style="margin:8px 0 0;padding-left:20px"><li>Open <b>Supabase → SQL Editor</b>.</li><li>Paste this statement — already filled in with your account — and press <b>Run</b>:<code style="display:block;margin-top:6px">${esc(sql)}</code></li><li>Return here and press <b>Reload page</b>.</li></ol><p style="margin-top:10px"><small>Row level security deliberately blocks creating profiles from the browser, so this one-time step must be done in the SQL Editor.</small></p>`}}
 function fail(e){document.body.classList.remove('nav-open','sidebar-collapsed');const x=explain(e);const a=document.getElementById('app');a.className='errpage';a.innerHTML=`<div class="card errcard">${brand()}<h1>${esc(x.t)}</h1><p>${x.h}</p><div class="actions">${x.sql?'<button class="primary" id="copysql">Copy SQL</button>':''}<button class="${x.sql?'':'primary'}" onclick="location.reload()">Reload page</button></div>${e?.code?`<p class="muted"><small>Technical detail: ${esc(String(e.code))} · ${esc(String(e.message||''))}</small></p>`:''}</div>`;$('#toast').style.display='none';const c=$('#copysql');if(c)c.onclick=()=>{navigator.clipboard?.writeText(x.sql).then(()=>notify('SQL copied. Paste it into the Supabase SQL Editor.'),()=>notify('Copy failed — select the SQL text manually.'))}}
 const options=(arr,v)=>arr.map(x=>`<option ${x===v?'selected':''}>${esc(x)}</option>`).join('');
+
+/* ============================================================================
+   Field validation (inline error + red border + disabled submit)
+   ============================================================================ */
+function errEl(inp){
+  const group=inp.closest('.form-group')||inp.parentElement;
+  if(!group)return null;
+  let e=group.querySelector(':scope > .field-error');
+  if(!e){e=document.createElement('p');e.className='field-error';e.hidden=true;group.appendChild(e)}
+  return e;
+}
+function showErr(inp,msg){
+  const e=errEl(inp);if(!e)return;
+  if(msg&&!e.id)e.id=(inp.id||inp.name||'field')+'-error';
+  if(msg)inp.setAttribute('aria-describedby',e.id);
+  e.hidden=!msg;e.textContent=msg||'';
+  inp.classList.toggle('invalid',!!msg);
+  inp.setAttribute('aria-invalid',msg?'true':'false');
+}
+const isRequired=inp=>inp.required||inp.dataset.required==='1';
+function fieldMessage(inp){
+  const raw=String(inp.value??''), val=raw.trim(), type=inp.dataset.validate||'text';
+  if(inp.type==='file'){
+    const f=inp.files&&inp.files[0];if(!f)return '';
+    if(f.type!=='application/pdf'&&!/\.pdf$/i.test(f.name))return 'Attach the signed MOA as a PDF file.';
+    if(f.size>10*1024*1024)return 'The PDF must be 10 MB or smaller.';
+    return '';
+  }
+  if(type==='checkbox')return inp.checked?'':'Please tick this box.';
+  if(!val)return isRequired(inp)?(inp.dataset.msgRequired||'This field is required.'):'';
+  switch(type){
+    case 'email': return emailOk(val)?'':EMAIL_MSG;
+    case 'password': return pwOk(raw)?'':pwMessage(raw);
+    case 'required': return '';
+    case 'name': return NAME_RE.test(val)?'':'Letters only — numbers and symbols are not allowed.';
+    case 'number': {
+      if(!/^\d+$/.test(val))return 'Numbers only.';
+      const n=Number(val), min=inp.min!==''?Number(inp.min):null, max=inp.max!==''?Number(inp.max):null;
+      if(min!==null&&n<min)return `Enter a value from ${min}${max!==null?' to '+max:''}.`;
+      if(max!==null&&n>max)return `Enter a value from ${min!==null?min+' to ':''}${max}.`;
+      return '';
+    }
+    case 'date': {
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(val))return 'Choose a valid date.';
+      if(inp.dataset.noFuture==='1'&&val>todayPH())return 'The date signed cannot be in the future.';
+      if(inp.dataset.expiry==='1'){
+        const signed=$('#moaSigned')?.value;
+        if(signed&&val<signed)return 'Expiration date cannot be earlier than the date signed.';
+      }
+      return '';
+    }
+    case 'select': return val?'':'Please choose an option.';
+    default:
+      if(/[<>]/.test(raw))return 'Remove the < or > characters.';
+      return '';
+  }
+}
+function validateField(inp){const msg=fieldMessage(inp);showErr(inp,msg);return !msg}
+function updateChecklist(root=document){
+  (root.querySelectorAll?root:document).querySelectorAll('[data-pw-checklist]').forEach(list=>{
+    const inp=document.getElementById(list.dataset.pwChecklist);
+    const v=inp?inp.value:'';
+    list.querySelectorAll('[data-pw-rule]').forEach(li=>{
+      const rule=PW_RULES.find(r=>r[0]===li.dataset.pwRule);
+      li.classList.toggle('ok',!!rule&&rule[1].test(v));
+    });
+  });
+}
+/* "Disable submit while invalid" — but only once the user has touched the form,
+   so a freshly opened dialog does not show a dead button. */
+function refreshSubmitState(form){
+  if(!form||form.dataset.touched!=='1')return;
+  const bad=[...form.querySelectorAll('[data-validate]')].some(i=>fieldMessage(i));
+  form.querySelectorAll('button[type="submit"]').forEach(b=>{if(!b.classList.contains('busy'))b.disabled=bad});
+}
+function checkForm(form){
+  let ok=true, first=null;
+  form.querySelectorAll('[data-validate]').forEach(inp=>{
+    if(inp.disabled)return;
+    if(!validateField(inp)){ok=false;first=first||inp}
+  });
+  form.dataset.touched='1';
+  refreshSubmitState(form);
+  if(first&&first.focus)first.focus({preventScroll:true});
+  return ok;
+}
+function sanitizeInput(inp){
+  const rule=inp.dataset.rule;
+  if(!rule)return;
+  if(rule==='digits')inp.value=inp.value.replace(/[^\d]/g,'');
+  else if(rule==='letters')inp.value=inp.value.replace(ALLOWED_LETTERS,'');
+  else if(rule==='alnum')inp.value=inp.value.replace(ALLOWED_TEXT,'');
+  else if(rule==='partner')inp.value=inp.value.replace(ALLOWED_PARTNER,'');
+  else if(rule==='date')inp.value=inp.value.trim();
+}
+function attachValidation(root=document){
+  root.querySelectorAll('[data-validate]').forEach(inp=>{
+    if(inp.dataset.wired==='1')return;
+    inp.dataset.wired='1';
+    const form=inp.closest('form');
+    const after=()=>{
+      showErr(inp,fieldMessage(inp));
+      if(form){updateChecklist(form);form.dataset.touched='1';refreshSubmitState(form)}
+      if(inp.dataset.expiry==='1'){const ex=$('#moaExpiry');if(ex&&ex!==inp)showErr(ex,fieldMessage(ex))}
+    };
+    inp.addEventListener('input',()=>{sanitizeInput(inp);after()});
+    inp.addEventListener('paste',()=>setTimeout(()=>{sanitizeInput(inp);after()},0));
+    inp.addEventListener('change',after);
+    inp.addEventListener('blur',()=>{if(inp.value!==''||form?.dataset.touched==='1')after()});
+  });
+  updateChecklist(root);
+}
+
+/* ---------- loading spinner on submit buttons ---------- */
+function busy(btn,label){
+  if(!btn)return()=>{};
+  const html=btn.innerHTML;
+  btn.dataset.busy='1';btn.classList.add('busy');btn.disabled=true;
+  btn.innerHTML=`<span class="btn-spinner" aria-hidden="true"></span><span>${esc(label)}</span>`;
+  return()=>{btn.classList.remove('busy');delete btn.dataset.busy;btn.innerHTML=html;btn.disabled=false};
+}
+
+/* ============================================================================
+   Overlay dialog: fixed, centred on every screen size, closes on Esc/backdrop.
+   ============================================================================ */
+let modalOpen=false, modalReturnFocus=null;
+function openModal(html){
+  if(!modalEl)return;
+  modalReturnFocus=document.activeElement;
+  modalEl.innerHTML=`<div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modalTitle">${html}</div>`;
+  modalEl.hidden=false;
+  modalEl.classList.add('open');
+  document.body.classList.add('modal-open');
+  modalOpen=true;
+  const first=modalEl.querySelector('input:not([type=hidden]):not([disabled]),select,textarea,button');
+  if(first)setTimeout(()=>{try{first.focus({preventScroll:true})}catch(e){}},40);
+}
+function closeModal(){
+  if(!modalEl||!modalOpen)return;
+  modalOpen=false;
+  modalEl.classList.remove('open');
+  modalEl.hidden=true;
+  modalEl.innerHTML='';
+  document.body.classList.remove('modal-open');
+  if(modalReturnFocus&&modalReturnFocus.isConnected){try{modalReturnFocus.focus({preventScroll:true})}catch(e){}}
+}
+if(modalEl){
+  modalEl.addEventListener('mousedown',e=>{if(e.target===modalEl)closeModal()});
+  modalEl.addEventListener('click',e=>{if(e.target===modalEl)closeModal()});
+}
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'&&modalOpen){e.preventDefault();e.stopPropagation();closeModal()}
+});
+
+/* ============================================================================
+   Sign-in screen
+   ============================================================================ */
 function login(){
  const savedEmail=localStorage.getItem('pu.email')||'';
  app.className='';app.innerHTML=`<div class="login"><section class="hero">
-  <div class="hero-brand">${lockupLight()}</div>
+  <div class="hero-brand">${signinLogo(CREST_LIGHT,'on-dark')}</div>
   <div class="hero-copy"><span class="eyebrow">STRONGER CONNECTIONS</span><h1>Building<br>partnerships.<br>Creating<br>possibilities.</h1><p class="hero-lead">A dedicated space for university partnerships, agreements and monitoring.<br>MOA records. Renewal alerts. Reports.</p></div>
   <small class="hero-foot">Partnership Portal &middot; Panpacific University</small>
- </section><section class="loginform"><form id="login">
-  <div class="card-brand">${lockup()}</div>
+ </section><section class="loginform"><form id="login" novalidate>
+  <div class="card-brand">${signinLogo(CREST)}</div>
   <p class="welcome">Welcome to Panpacific University</p>
   <h1 class="signin-title">Welcome back.</h1>
   <p class="intro">Sign in to your partnership portal.</p>
   <div class="notice"><b>One login for everyone</b><span>Every account opens the workspace assigned to its role.</span></div>
-  <div class="form-group"><label>University Email</label><input name="email" type="email" required autocomplete="username" autocapitalize="none" spellcheck="false" value="${esc(savedEmail)}" placeholder="you@panpacificu.edu.ph"></div>
-  ${pwField('loginPassword','password',{autocomplete:'current-password',placeholder:'Enter your password'})}
+  <div class="form-group"><label for="loginEmail">University Email</label><input id="loginEmail" name="email" type="email" inputmode="email" required data-required="1" data-validate="email" data-msg-required="Enter your university email." autocomplete="username" autocapitalize="none" spellcheck="false" value="${esc(savedEmail)}" placeholder="you@panpacificu.edu.ph"><p class="field-error" hidden></p></div>
+  ${pwField('loginPassword','password',{autocomplete:'current-password',placeholder:'Enter your password',msgRequired:'Enter your password.'})}
   <p class="forgot-link"><button type="button" class="linklike" id="forgot">Forgot password?</button></p>
   <button type="submit" class="primary">Log In</button>
   <p class="legal">Accounts are created by administrators, not through public registration.</p>
  </form></section></div>`;
+ attachValidation(app);
  const f=$('#login');
- f.onsubmit=async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;const fd=new FormData(e.target);
-  try{const email=String(fd.get('email')).trim();check(await s.auth.signInWithPassword({email,password:fd.get('password')}));localStorage.setItem('pu.email',email);await start()}
-  catch(err){notify(/invalid login/i.test(err.message)?'Wrong email or password. Accounts are made by an administrator.':err.message)}
-  finally{b.disabled=false}};
+ f.onsubmit=async e=>{
+  e.preventDefault();
+  if(f.dataset.busy==='1')return;
+  if(!checkForm(f))return;
+  const fd=new FormData(f);
+  const email=String(fd.get('email')).trim().toLowerCase();
+  if(!emailOk(email)){showErr($('#loginEmail'),EMAIL_MSG);return}
+  f.dataset.busy='1';
+  const btn=f.querySelector('button[type="submit"]');
+  const restore=busy(btn,'Logging in...');
+  try{
+   check(await s.auth.signInWithPassword({email,password:fd.get('password')}));
+   localStorage.setItem('pu.email',email);
+   try{await s.rpc('log_login')}catch(ignore){}
+   await start();
+  }catch(err){
+   notify(/invalid login/i.test(err?.message)?'Invalid email or password.':(err?.message||'Could not sign in.'));
+  }finally{
+   delete f.dataset.busy;
+   if(btn.isConnected)restore();
+  }
+ };
  wirePasswordToggles(f);
  $('#forgot').onclick=()=>forgotDialog(String(new FormData(f).get('email')||'').trim()||savedEmail);
 }
 /* Password reset by email (Supabase Auth). The reply never reveals whether the
    address exists, so no account information leaks from this dialog. */
 function forgotDialog(email=''){
- modal.innerHTML=`<form id="forgotForm"><h2>Reset your password</h2>
+ openModal(`<form id="forgotForm" novalidate><h2 id="modalTitle">Reset your password</h2>
   <p class="modal-text">Enter your university email. If an account exists for it, we will send a password reset link.</p>
   <div class="modal-alert" id="forgotAlert" hidden></div>
-  ${pwEmail(email)}
+  <div class="form-group"><label for="forgotEmail">University Email</label><input id="forgotEmail" name="email" type="email" inputmode="email" required data-required="1" data-validate="email" data-msg-required="Enter your university email." autocomplete="username" autocapitalize="none" spellcheck="false" value="${esc(email)}" placeholder="you@panpacificu.edu.ph"><p class="field-error" hidden></p></div>
   <div class="modal-actions"><button type="button" id="close">Close</button><button type="submit" class="primary">Send reset link</button></div>
- </form>`;
- $('#close').onclick=()=>modal.close();
+ </form>`);
+ attachValidation(modalEl);
+ $('#close').onclick=()=>closeModal();
  const form=$('#forgotForm'),alertBox=$('#forgotAlert');
- form.onsubmit=async e=>{e.preventDefault();const btn=e.submitter;btn.disabled=true;const addr=String(new FormData(form).get('email')).trim();
-  try{const {error}=await s.auth.resetPasswordForEmail(addr,{redirectTo:location.origin});if(error)throw error;
-   form.innerHTML=`<h2>Check your inbox</h2><p class="modal-text">If an account exists for <b>${esc(addr)}</b>, a reset link is on its way. The link expires in one hour.</p><p class="modal-text">Nothing after a few minutes? Check spam, or ask your administrator to reset it from Accounts.</p><div class="modal-actions"><button type="button" class="primary" id="done">Back to sign in</button></div>`;
-   $('#done').onclick=()=>modal.close();
-  }catch(err){alertBox.hidden=false;alertBox.textContent=/rate|too many/i.test(err.message)?'Too many attempts. Please wait a minute and try again.':(err.message||'Could not send the reset email.');btn.disabled=false}
+ form.onsubmit=async e=>{
+  e.preventDefault();
+  if(form.dataset.busy==='1')return;
+  if(!checkForm(form))return;
+  const addr=String(new FormData(form).get('email')).trim().toLowerCase();
+  if(!emailOk(addr)){showErr($('#forgotEmail'),EMAIL_MSG);return}
+  form.dataset.busy='1';
+  const btn=form.querySelector('button[type="submit"]');
+  const restore=busy(btn,'Sending...');
+  try{
+   const {error}=await s.auth.resetPasswordForEmail(addr,{redirectTo:location.origin});
+   if(error)throw error;
+   form.innerHTML=`<h2 id="modalTitle">Check your inbox</h2><p class="modal-text">If an account exists for <b>${esc(addr)}</b>, we will send a password reset link. The link expires in one hour.</p><p class="modal-text">Nothing after a few minutes? Check spam, or ask your administrator to reset it from Accounts.</p><div class="modal-actions"><button type="button" class="primary" id="done">Back to sign in</button></div>`;
+   $('#done').onclick=()=>closeModal();
+  }catch(err){
+   alertBox.hidden=false;
+   alertBox.textContent=/rate|too many/i.test(err.message)?'Too many attempts. Please wait a minute and try again.':(err.message||'Could not send the reset email.');
+  }finally{
+   delete form.dataset.busy;
+   if(btn.isConnected)restore();
+  }
  };
- modal.showModal();
 }
-function pwEmail(email=''){return `<div class="form-group"><label for="forgotEmail">University Email</label><div class="password-wrap"><input id="forgotEmail" name="email" type="email" required autocomplete="username" autocapitalize="none" spellcheck="false" value="${esc(email)}" placeholder="you@panpacificu.edu.ph"></div></div>`}
 
 async function signOut(){try{await s.auth.signOut()}catch(e){}records=[];profile=null;me=null;document.body.classList.remove('open','sidebar-collapsed');login()}
 
 async function start(){try{const {data:{session}}=await s.auth.getSession();if(!session){login();return}me=session.user;profile=check(await s.from('profiles').select('*').eq('id',session.user.id).single());if(!profile.active){await s.auth.signOut();login();throw Error('Account deactivated')}page=profile.role==='admin'?'Accounts':'Dashboard';await render()}catch(e){fail(e)}}
-async function load(){if(profile.role==='admin')return;[records,departments]=await Promise.all([s.from('moa_status').select('*').order('id',{ascending:false}).then(check),s.from('departments').select('*').order('name').then(check)]);days=check(await s.from('settings').select('days').eq('id',1).single()).days;departments=departments.map(x=>x.name)}
+async function load(){
+ if(profile.role==='admin')return;
+ [records,departments]=await Promise.all([s.from('moa_status').select('*').order('id',{ascending:false}).then(check),s.from('departments').select('*').order('name').then(check)]);
+ departments=departments.map(x=>x.name);
+ /* Partner dropdown source: the partners table, with the names already stored
+    on MOA records as a fallback, sorted A-Z and de-duplicated. */
+ const known=new Set();
+ try{(check(await s.from('partners').select('name'))||[]).forEach(p=>{if(p&&p.name)known.add(p.name)})}catch(e){}
+ records.forEach(r=>{if(r&&r.name)known.add(r.name)});
+ partners=[...known].sort((a,b)=>a.localeCompare(b,'en',{sensitivity:'base'}));
+ days=check(await s.from('settings').select('days').eq('id',1).single()).days;
+}
 const PAGES={
  Dashboard:{icon:'dashboard'},Partnerships:{icon:'award'},Alerts:{icon:'bell'},Reports:{icon:'report'},Archives:{icon:'archive'},
  Accounts:{icon:'users'},'Activity logs':{icon:'history'},Settings:{icon:'settings'}};
@@ -102,12 +343,15 @@ const ICONS={
  refresh:'<path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1"/><path d="M3 3v5h5"/>',
  eye:'<path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="3.2"/>',
  eyeOff:'<path d="M2 12s3.6-6.5 10-6.5c1.6 0 3 .4 4.2 1M22 12s-3.6 6.5-10 6.5c-1.6 0-3-.4-4.2-1"/><path d="M9.9 9.9a3.2 3.2 0 0 0 4.2 4.2"/><path d="M3 3l18 18"/>'};
+const icon=(n,cls='')=>`<svg class="ico${cls?' '+cls:''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n]||''}</svg>`;
+/* Live password checklist — turns green as each rule is met. */
+const pwChecklist=id=>`<ul class="pw-checklist" data-pw-checklist="${id}" aria-live="polite">${PW_RULES.map(r=>`<li data-pw-rule="${r[0]}"><span class="tick" aria-hidden="true"></span>${r[2]}</li>`).join('')}</ul>`;
 /* Show/hide control for every password field (login, create account, reset). */
-function pwField(id,name,{label='Password',autocomplete='current-password',required=true,placeholder=''}={}){
+function pwField(id,name,{label='Password',autocomplete='current-password',required=true,placeholder='',rules=false,msgRequired='' }={}){
   return `<div class="form-group"><label for="${id}">${label}</label><div class="password-wrap">`+
-    `<input id="${id}" name="${name}" type="password"${required?' required':''} autocomplete="${autocomplete}" placeholder="${placeholder}">`+
+    `<input id="${id}" name="${name}" type="password"${required?' required data-required="1"':''} autocomplete="${autocomplete}" placeholder="${placeholder}" data-validate="${rules?'password':'required'}"${msgRequired?` data-msg-required="${esc(msgRequired)}"`:''}>`+
     `<button type="button" class="password-toggle" data-toggle-password="${id}" aria-label="Show password" aria-pressed="false" title="Show password">${icon('eye')}</button>`+
-    `</div></div>`}
+    `</div>${rules?pwChecklist(id):''}<p class="field-error" hidden></p></div>`}
 function wirePasswordToggles(root=document){
   root.querySelectorAll('[data-toggle-password]').forEach(b=>{b.onclick=()=>{
     const input=document.getElementById(b.dataset.togglePassword);if(!input)return;
@@ -117,7 +361,6 @@ function wirePasswordToggles(root=document){
     b.title=show?'Hide password':'Show password';input.focus({preventScroll:true});
   }});
 }
-const icon=(n,cls='')=>`<svg class="ico${cls?' '+cls:''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n]||''}</svg>`;
 function nav(){return [...(profile.role==='admin'?[]:['Dashboard','Partnerships','Alerts','Reports',...(edit()?['Archives']:[])]),...(accounts()?['Accounts','Activity logs']:[]),...(superUser()?['Settings']:[])]}
 const initials=n=>String(n||'?').trim().split(/\s+/).slice(0,2).map(w=>w[0]||'').join('').toUpperCase()||'?'
 async function render(){try{await load();app.className='';
@@ -133,7 +376,6 @@ async function render(){try{await load();app.className='';
  <div class="sidebar-toggle-bar"><div class="brand-mini">${icon('award')}<span>Partnership Portal</span></div><button type="button" class="sidebar-toggle" id="sidebarToggleMobile" aria-label="Open navigation">${icon('menu')}</button></div>
  <main class="page-main"><div class="page-top"><div><div class="eyebrow">Panpacific University partnership portal</div><h1>${page}</h1></div></div><section class="content"><div id="view"></div></section></main></div>`;
  document.querySelectorAll('[data-page]').forEach(b=>b.onclick=()=>{page=b.dataset.page;document.body.classList.remove('nav-open');render()});
- $('#menu')&&($('#menu').onclick=()=>document.body.classList.toggle('open'));
  $('#home').onclick=e=>{e.preventDefault();page=profile.role==='admin'?'Accounts':'Dashboard';render()};
  $('#logout').onclick=()=>{if(confirm('Sign out of the partnership portal?'))signOut()};
  $('#sidebarToggle').onclick=()=>{const c=document.body.classList.toggle('sidebar-collapsed');localStorage.setItem('pu.nav',c?'collapsed':'open');document.getElementById('sidebar').classList.toggle('collapsed',c)};
@@ -144,16 +386,164 @@ async function render(){try{await load();app.className='';
  $('#sidebarClose').onclick=closeNav;
  document.body.onclick=e=>{if(e.target===document.body&&document.body.classList.contains('nav-open'))closeNav()};
  await view()}catch(e){if(document.getElementById('startup'))fail(e);else notify(e.message)}}
-function dialog(title,body,submit){modal.innerHTML=`<form id="form"><h2>${title}</h2>${body}<div class="actions"><button type="button" id="close">Close</button>${submit?'<button type="submit" class="primary">Save</button>':''}</div></form>`;wirePasswordToggles(modal);$('#close').onclick=()=>modal.close();$('#form').onsubmit=async e=>{e.preventDefault();if(!submit)return;const b=e.submitter;b.disabled=true;try{await submit(new FormData(e.target));modal.close();await render();notify('Saved successfully')}catch(err){notify(err.message)}finally{b.disabled=false}};modal.showModal()}
-function recordForm(r={}){dialog(r.id?'Update agreement':'Add agreement',`<label>Partner name<input name="name" required value="${esc(r.name)}"></label><label>Department<select name="dept">${options(departments,r.dept)}</select></label><label>Category<select name="category">${options(['Local','International'],r.category)}</select></label><label>Date signed<input type="date" name="signed" required value="${esc(r.signed)}"></label><label>Expiration date<input type="date" name="expiry" required value="${esc(r.expiry)}"></label><label>Optional signed MOA (PDF, max 10 MB)<input type="file" name="file" accept="application/pdf"></label>`,async f=>{const data=Object.fromEntries(f);const file=data.file;delete data.file;if(file?.size){const path=crypto.randomUUID()+'.pdf';check(await s.storage.from('moa-documents').upload(path,file,{contentType:'application/pdf'}));data.file_path=path}check(await (r.id?s.from('moas').update(data).eq('id',r.id):s.from('moas').insert(data)))})}
-function detail(r){dialog('Agreement details',`<p><b>${esc(r.name)}</b></p><p>${esc(r.dept)} · ${esc(r.category)}</p><p>Signed: ${esc(r.signed)} | Expires: ${esc(r.expiry)}</p><p>Status: ${r.status}</p><h3>Renewal history</h3>${(r.history||[]).map(h=>`<p>${esc(h.signed)} – ${esc(h.expiry)}</p>`).join('')||'<p>No previous dates.</p>'}${r.file_path?'<button type="button" id="file">Open signed MOA</button>':''}`);if(r.file_path)$('#file').onclick=async()=>{try{const a=check(await s.storage.from('moa-documents').createSignedUrl(r.file_path,60));location.href=a.signedUrl}catch(e){notify(e.message)}}}
+
+/* ---------- generic dialog used by MOA/account forms ---------- */
+function dialog(title,body,submit,{label='Save'}={}){
+ openModal(`<form id="form" novalidate><h2 id="modalTitle">${title}</h2>${body}<div class="modal-actions"><button type="button" id="close">Close</button>${submit?`<button type="submit" class="primary">${label}</button>`:''}</div></form>`);
+ attachValidation(modalEl);wirePasswordToggles(modalEl);
+ const form=$('#form');
+ $('#close').onclick=()=>closeModal();
+ form.onsubmit=async e=>{
+  e.preventDefault();
+  if(!submit||form.dataset.busy==='1')return;
+  if(!checkForm(form))return;
+  form.dataset.busy='1';
+  const btn=form.querySelector('button[type="submit"]');
+  const restore=busy(btn,'Saving...');
+  try{await submit(new FormData(form));closeModal();await render();notify('Saved successfully')}
+  catch(err){notify(err?.message||'Could not save the record.')}
+  finally{delete form.dataset.busy;if(btn.isConnected)restore()}
+ };
+}
+
+/* ============================================================================
+   MOA form: partner combobox, department, category, date signed, optional
+   expiration, optional PDF. Status is never an input.
+   ============================================================================ */
+async function ensurePartner(name){
+  /* A new partner is stored together with its first MOA. Failure here is not
+     fatal: the MOA still gets the partner name and the list is rebuilt from it. */
+  const {error}=await s.from('partners').insert({name});
+  if(error&&!/duplicate key|unique|already exists/i.test(String(error.message))&&!['42P01','42501'].includes(String(error.code)))throw error;
+}
+function wirePartnerCombo(){
+ const input=$('#partnerInput'), hidden=$('#partnerValue'), list=$('#partnerList'), hint=$('#partnerHint');
+ if(!input||!hidden||!list)return;
+ const base=[...partners];
+ let opts=[], active=-1;
+ const close=()=>{list.hidden=true;input.setAttribute('aria-expanded','false');active=-1};
+ const paint=()=>{
+  const q=input.value.trim(), lower=q.toLowerCase();
+  opts=base.filter(p=>!q||p.toLowerCase().includes(lower)).map(p=>({kind:'partner',value:p,label:p}));
+  const exact=base.find(p=>p.toLowerCase()===lower);
+  if(q&&!exact)opts.push({kind:'new',value:q,label:`+ Add “${q}” as new partner`});
+  if(q&&exact){hint.textContent=`“${exact}” is already in the list — the saved spelling will be used.`;hint.classList.remove('new')}
+  else if(q){hint.textContent=`New partner “${q}” will be added to the list with this MOA.`;hint.classList.add('new')}
+  else{hint.textContent=`Type to search the ${base.length} saved partners, or add a new one.`;hint.classList.remove('new')}
+  list.innerHTML=opts.length
+    ?opts.map((o,i)=>`<li role="option" id="partner-opt-${i}" data-index="${i}" aria-selected="false" class="combo-option${o.kind==='new'?' combo-new':''}">${esc(o.label)}</li>`).join('')
+    :'<li class="combo-empty" aria-disabled="true">No partners match your search.</li>';
+  active=-1;
+  list.hidden=false;
+  input.setAttribute('aria-expanded','true');
+ };
+ const choose=i=>{
+  const o=opts[i];if(!o)return;
+  input.value=o.value;hidden.value=o.value;
+  showErr(input,fieldMessage(input));
+  hint.textContent=o.kind==='new'?`New partner “${o.value}” will be added to the list with this MOA.`:`Selected “${o.value}”.`;
+  hint.classList.toggle('new',o.kind==='new');
+  close();
+ };
+ const setActive=i=>{
+  const items=[...list.querySelectorAll('[data-index]')];
+  if(!items.length)return;
+  active=(i+items.length)%items.length;
+  items.forEach((li,n)=>{li.classList.toggle('active',n===active);li.setAttribute('aria-selected',String(n===active))});
+  input.setAttribute('aria-activedescendant',items[active].id);
+  items[active].scrollIntoView({block:'nearest'});
+ };
+ input.addEventListener('focus',paint);
+ input.addEventListener('input',()=>{hidden.value=input.value.trim();paint();showErr(input,fieldMessage(input))});
+ input.addEventListener('keydown',e=>{
+  if(e.key==='ArrowDown'){e.preventDefault();if(list.hidden)paint();setActive(active+1);return}
+  if(e.key==='ArrowUp'){e.preventDefault();if(list.hidden)paint();setActive(active<=0?list.querySelectorAll('[data-index]').length-1:active-1);return}
+  if(e.key==='Enter'&&!list.hidden){e.preventDefault();choose(active>=0?active:(opts.length===1?0:0));return}
+  if(e.key==='Escape'){if(!list.hidden){e.stopPropagation();close()}return}
+  if(e.key==='Tab')close();
+ });
+ list.addEventListener('click',e=>{const li=e.target.closest('[data-index]');if(li)choose(Number(li.dataset.index))});
+ list.addEventListener('mousemove',e=>{const li=e.target.closest('[data-index]');if(li)setActive(Number(li.dataset.index))});
+ input.addEventListener('blur',()=>setTimeout(close,140));
+}
+function recordForm(r={}){
+ const isNew=!r.id;
+ const deptOptions=`<option value="">Select department</option>`+departments.map(d=>`<option ${d===r.dept?'selected':''}>${esc(d)}</option>`).join('');
+ const catOptions=`<option value="">Select category</option>`+['Local','International'].map(c=>`<option ${c===r.category?'selected':''}>${esc(c)}</option>`).join('');
+ dialog(isNew?'Add MOA':'Edit MOA',`
+  <div class="form-group">
+    <label for="partnerInput">Partner name</label>
+    <div class="combo" id="partnerCombo">
+      <input id="partnerInput" type="text" role="combobox" aria-expanded="false" aria-controls="partnerList" aria-autocomplete="list" autocomplete="off" autocapitalize="words" spellcheck="false" placeholder="Search or type a partner name" value="${esc(r.name||'')}" required data-required="1" data-validate="text" data-rule="partner">
+      <input type="hidden" name="name" id="partnerValue" value="${esc(r.name||'')}">
+      <ul class="combo-list" id="partnerList" role="listbox" aria-label="Partner names" hidden></ul>
+    </div>
+    <p class="form-hint" id="partnerHint">${r.name?`“${esc(r.name)}” is an existing partner — the saved spelling will be used.`:`Type to search the ${partners.length} saved partners, or add a new one.`}</p>
+    <p class="field-error" hidden></p>
+  </div>
+  <div class="form-group"><label for="partnerDept">Department</label><select id="partnerDept" name="dept" required data-required="1" data-validate="select">${deptOptions}</select><p class="field-error" hidden></p></div>
+  <div class="form-group"><label for="partnerCategory">Category</label><select id="partnerCategory" name="category" required data-required="1" data-validate="select">${catOptions}</select><p class="field-error" hidden></p></div>
+  <div class="form-group"><label for="moaSigned">Date signed</label><input id="moaSigned" type="date" name="signed" required data-required="1" data-validate="date" data-rule="date" data-no-future="1" value="${esc(r.signed||'')}" max="${todayPH()}"><p class="field-error" hidden></p></div>
+  <div class="form-group"><label for="moaExpiry">Expiration date <span class="optional">(optional)</span></label><input id="moaExpiry" type="date" name="expiry" data-validate="date" data-rule="date" data-expiry="1" value="${esc(r.expiry||'')}" min="${esc(r.signed||'')}"><p class="form-hint">Leave empty if the MOA has no expiration date.</p><p class="field-error" hidden></p></div>
+  <div class="form-group"><label for="moaFile">Signed MOA copy <span class="optional">(optional PDF, max 10 MB)</span></label><input id="moaFile" type="file" name="file" accept="application/pdf" data-validate="file"><p class="field-error" hidden></p></div>
+  <p class="form-hint">Status is not entered here. It is computed from the current Philippine date: Active until the expiration date passes, then Inactive. An MOA without an expiration date stays Active until the Authorized Staff mark it Inactive.</p>
+ `,async f=>{
+  const typed=clean(f.get('name'));
+  if(!typed)throw Error('Choose or type a partner name.');
+  if(typed.length>160)throw Error('Partner name is too long.');
+  if(!PARTNER_RE.test(typed))throw Error('Partner name can only use letters, numbers, spaces and . , \' & ( ) / # + - .');
+  const known=partners.find(p=>p.toLowerCase()===typed.toLowerCase());
+  const signed=String(f.get('signed')||'').trim();
+  const expiry=String(f.get('expiry')||'').trim();
+  const dept=String(f.get('dept')||'').trim();
+  const category=String(f.get('category')||'').trim();
+  if(!dept||!category||!signed)throw Error('Complete the required fields.');
+  if(expiry&&expiry<signed)throw Error('Expiration date cannot be earlier than the date signed.');
+  const payload={name:known||typed,dept,category,signed,expiry:expiry||null};
+  const file=f.get('file');
+  if(file&&file.size){
+   if(file.size>10*1024*1024)throw Error('The PDF must be 10 MB or smaller.');
+   const path=crypto.randomUUID()+'.pdf';
+   check(await s.storage.from('moa-documents').upload(path,file,{contentType:'application/pdf'}));
+   payload.file_path=path;
+  }
+  if(!known)await ensurePartner(payload.name);
+  await api('/api/moas',{...payload,id:r.id,action:r.id?'update':'create'});
+  if(!known&&!partners.some(p=>p.toLowerCase()===payload.name.toLowerCase())){
+   partners.push(payload.name);
+   partners.sort((a,b)=>a.localeCompare(b,'en',{sensitivity:'base'}));
+  }
+ },{label:isNew?'Save MOA':'Update MOA'});
+ wirePartnerCombo();
+}
+function detail(r){
+ dialog('Agreement details',`<div class="detail-grid">
+  <p><span>Partner</span><b>${esc(r.name)}</b></p>
+  <p><span>Department</span><b>${esc(r.dept)}</b></p>
+  <p><span>Category</span><b>${esc(r.category)}</b></p>
+  <p><span>Date signed</span><b>${esc(r.signed)}</b></p>
+  <p><span>Expiration</span><b>${esc(r.expiry||'No expiration date')}</b></p>
+  <p><span>Status</span><b><span class="pill ${r.status}">${esc(r.status)}</span>${r.marked_inactive?' <span class="pill manual">Marked inactive</span>':''}</b></p>
+ </div>
+ <h3>Renewal history</h3>${(r.history||[]).map(h=>`<p>${esc(h.signed)} – ${esc(h.expiry)}</p>`).join('')||'<p class="muted">No previous dates.</p>'}${r.file_path?'<button type="button" id="file" class="btn-outline">Open signed MOA</button>':''}`,null);
+ if(r.file_path)$('#file').onclick=async()=>{try{const a=check(await s.storage.from('moa-documents').createSignedUrl(r.file_path,60));location.href=a.signedUrl}catch(e){notify(e.message)}};
+}
 const visible=()=>records.filter(r=>(page==='Archives'?r.archived:!r.archived)&&(page!=='Alerts'||r.expiring)&&(!filter.q||r.name.toLowerCase().includes(filter.q.toLowerCase()))&&(!filter.dept||r.dept===filter.dept)&&(!filter.category||r.category===filter.category)&&(!filter.status||r.status===filter.status));
-function table(rows){return `<div class="table-wrap"><table><thead><tr><th>Partner</th><th>Department</th><th>Category</th><th>Signed</th><th>Expires</th><th>Status</th><th>Actions</th></tr></thead><tbody>${rows.map(r=>`<tr><td>${esc(r.name)}</td><td>${esc(r.dept)}</td><td>${esc(r.category)}</td><td>${esc(r.signed)}</td><td>${esc(r.expiry)}</td><td><span class="pill ${r.status}">${r.status}</span>${r.expiring?' <span class="pill warning">Expiring soon</span>':''}</td><td><button data-view="${r.id}">View</button>${edit()&&!r.archived&&page!=='Reports'?` <button data-edit="${r.id}">Edit</button> <button data-archive="${r.id}">Archive</button>`:''}</td></tr>`).join('')||'<tr><td colspan="7">No records found.</td></tr>'}</tbody></table></div>`}
-function bindRows(){for(const [key,fn] of [['view',detail],['edit',recordForm],['archive',async r=>{if(confirm('Archive this agreement?')){try{check(await s.from('moas').update({archived:true}).eq('id',r.id));await render()}catch(e){notify(e.message)}}}]])document.querySelectorAll(`[data-${key}]`).forEach(b=>b.onclick=()=>fn(records.find(r=>String(r.id)===b.dataset[key])))}
-async function api(body){const {data:{session}}=await s.auth.getSession();const r=await fetch('/api/accounts',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+session.access_token},body:JSON.stringify(body)});const d=await r.json();if(!r.ok)throw Error(d.error)}
+function table(rows){return `<div class="table-wrap"><table><thead><tr><th>Partner</th><th>Department</th><th>Category</th><th>Signed</th><th>Expires</th><th>Status</th><th>Actions</th></tr></thead><tbody>${rows.map(r=>`<tr><td>${esc(r.name)}</td><td>${esc(r.dept)}</td><td>${esc(r.category)}</td><td>${esc(r.signed)}</td><td>${esc(r.expiry||'—')}</td><td><span class="pill ${r.status}">${r.status}</span>${r.marked_inactive?' <span class="pill manual">Marked</span>':''}${r.expiring?' <span class="pill warning">Expiring soon</span>':''}</td><td><button data-view="${r.id}">View</button>${edit()&&!r.archived&&page!=='Reports'?` <button data-edit="${r.id}">Edit</button>${r.marked_inactive?` <button data-activate="${r.id}">Set active</button>`:` <button data-inactivate="${r.id}">Mark inactive</button>`} <button data-archive="${r.id}">Archive</button>`:''}</td></tr>`).join('')||'<tr><td colspan="7">No records found.</td></tr>'}</tbody></table></div>`}
+function bindRows(){
+ const actions=[
+  ['view',detail],
+  ['edit',recordForm],
+  ['inactivate',async r=>{if(!confirm('Mark this MOA as Inactive? The record itself is kept.'))return;try{check(await s.from('moas').update({marked_inactive:true}).eq('id',r.id));await render();notify('MOA marked Inactive')}catch(e){notify(e.message)}}],
+  ['activate',async r=>{if(!confirm('Set this MOA back to Active?'))return;try{check(await s.from('moas').update({marked_inactive:false}).eq('id',r.id));await render();notify('MOA set to Active')}catch(e){notify(e.message)}}],
+  ['archive',async r=>{if(confirm('Archive this agreement? It stays stored but leaves the active lists.')){try{check(await s.from('moas').update({archived:true}).eq('id',r.id));await render()}catch(e){notify(e.message)}}}]
+ ];
+ for(const [key,fn] of actions)document.querySelectorAll(`[data-${key}]`).forEach(b=>b.onclick=()=>fn(records.find(r=>String(r.id)===b.dataset[key])));
+}
+async function api(path,body){const {data:{session}}=await s.auth.getSession();const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+session.access_token},body:JSON.stringify(body)});const d=await r.json();if(!r.ok)throw Error(d.error);return d}
 async function view(){const v=$('#view');if(page==='Dashboard'){const live=records.filter(r=>!r.archived);v.innerHTML=`<div class="stats">${[['Total partnerships',live.length],['Active',live.filter(r=>r.status==='Active').length],['Inactive',live.filter(r=>r.status==='Inactive').length],['Expiring soon',live.filter(r=>r.expiring).length]].map(([a,b])=>`<div class="card"><small>${a}</small><h1>${b}</h1></div>`).join('')}</div><h2>Upcoming expiration</h2>${table(live.filter(r=>r.expiring).slice(0,10))}`;bindRows();return}
-if(page==='Accounts'){const users=check(await s.from('profiles').select('*').order('name'));v.innerHTML=`<button class="primary" id="add">Create account</button><div class="table-wrap"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Actions</th></tr></thead><tbody>${users.map(u=>`<tr><td>${esc(u.name)}</td><td>${esc(u.email)}</td><td>${roles[u.role]}</td><td>${u.active?'Active':'Deactivated'}</td><td>${u.id!==profile.id&&(superUser()||u.role!=='super_admin')?`<button data-account="${u.id}">Edit</button> <button data-reset="${u.id}">Reset password</button>`:''}</td></tr>`).join('')||'<tr><td colspan="5">No accounts visible.</td></tr>'}</tbody></table></div>`;const form=(u={})=>dialog(u.id?'Edit account':'Create account',`<label>Name<input name="name" required value="${esc(u.name)}"></label>${u.id?'':`<label>Email<input type="email" name="email" required></label>${pwField('acctPassword','password',{label:'Temporary password',autocomplete:'new-password',placeholder:'At least 12 characters'})}`}<label>Role<select name="role">${Object.entries(roles).filter(([k])=>superUser()||k!=='super_admin').map(([k,n])=>`<option value="${k}" ${k===u.role?'selected':''}>${n}</option>`).join('')}</select></label>${u.id?`<label>Status<select name="active"><option value="true" ${u.active?'selected':''}>Active</option><option value="false" ${!u.active?'selected':''}>Deactivated</option></select></label>`:''}`,f=>api({...Object.fromEntries(f),id:u.id,action:u.id?'edit':'create',active:f.get('active')==='true'}));$('#add').onclick=()=>form();document.querySelectorAll('[data-account]').forEach(b=>b.onclick=()=>form(users.find(u=>u.id===b.dataset.account)));document.querySelectorAll('[data-reset]').forEach(b=>b.onclick=()=>dialog('Reset password',pwField('newPassword','password',{label:'New temporary password',autocomplete:'new-password',placeholder:'At least 12 characters'})+'<p class="form-hint">Minimum 12 characters. Tell the user to change it after signing in.</p>',f=>api({action:'password',id:b.dataset.reset,password:f.get('password')})));return}
+if(page==='Accounts'){const users=check(await s.from('profiles').select('*').order('name'));v.innerHTML=`<button class="primary" id="add">Create account</button><div class="table-wrap"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Actions</th></tr></thead><tbody>${users.map(u=>`<tr><td>${esc(u.name)}</td><td>${esc(u.email)}</td><td>${roles[u.role]}</td><td>${u.active?'Active':'Deactivated'}</td><td>${u.id!==profile.id&&(superUser()||u.role!=='super_admin')?`<button data-account="${u.id}">Edit</button> <button data-reset="${u.id}">Reset password</button>`:''}</td></tr>`).join('')||'<tr><td colspan="5">No accounts visible.</td></tr>'}</tbody></table></div>`;const form=(u={})=>dialog(u.id?'Edit account':'Create account',`<div class="form-group"><label for="acctName">Name</label><input id="acctName" name="name" required data-required="1" data-validate="name" data-rule="letters" autocomplete="off" value="${esc(u.name||'')}" placeholder="Juan Dela Cruz"><p class="form-hint">Letters only, including space, hyphen, apostrophe and period.</p><p class="field-error" hidden></p></div>${u.id?'':`<div class="form-group"><label for="acctEmail">University Email</label><input id="acctEmail" name="email" type="email" inputmode="email" required data-required="1" data-validate="email" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="you@panpacificu.edu.ph"><p class="field-error" hidden></p></div>${pwField('acctPassword','password',{label:'Temporary password',autocomplete:'new-password',placeholder:'Set a temporary password',rules:true,msgRequired:'Set a temporary password.'})}`}<div class="form-group"><label for="acctRole">Role</label><select id="acctRole" name="role" required data-required="1" data-validate="select">${Object.entries(roles).filter(([k])=>superUser()||k!=='super_admin').map(([k,n])=>`<option value="${k}" ${k===u.role?'selected':''}>${n}</option>`).join('')}</select><p class="field-error" hidden></p></div>${u.id?`<div class="form-group"><label for="acctActive">Status</label><select id="acctActive" name="active" data-validate="select"><option value="true" ${u.active?'selected':''}>Active</option><option value="false" ${!u.active?'selected':''}>Deactivated</option></select><p class="field-error" hidden></p></div>`:''}`,f=>api('/api/accounts',{...Object.fromEntries(f),id:u.id,action:u.id?'edit':'create',active:f.get('active')==='true'}),{label:u.id?'Save changes':'Create account'});$('#add').onclick=()=>form();document.querySelectorAll('[data-account]').forEach(b=>b.onclick=()=>form(users.find(u=>u.id===b.dataset.account)));document.querySelectorAll('[data-reset]').forEach(b=>b.onclick=()=>dialog('Reset password',pwField('newPassword','password',{label:'New temporary password',autocomplete:'new-password',placeholder:'Set a new password',rules:true,msgRequired:'Set a new password.'})+'<p class="form-hint">Minimum 8 characters with at least 1 uppercase letter and 1 special character. Tell the user to change it after signing in.</p>',f=>api('/api/accounts',{action:'password',id:b.dataset.reset,password:f.get('password')}),{label:'Reset password'}));return}
 if(page==='Activity logs'){const logs=check(await s.from('audit_logs').select('*').order('created_at',{ascending:false}).limit(200));v.innerHTML=`<div class="table-wrap"><table><thead><tr><th>Time</th><th>Actor ID</th><th>Action</th><th>Module</th><th>Detail</th></tr></thead><tbody>${logs.map(l=>`<tr><td>${esc(l.created_at)}</td><td>${esc(l.actor)}</td><td>${esc(l.action)}</td><td>${esc(l.kind)}</td><td>${esc(l.detail)}</td></tr>`).join('')}</tbody></table></div>`;return}
-if(page==='Settings'){v.innerHTML=`<div class="card"><form id="settings"><label>Expiration warning period (days)<input name="days" type="number" min="1" max="365" value="${days}" required></label><button class="primary">Save</button></form></div><div class="card"><h2>Departments</h2><p>${departments.map(esc).join(' · ')}</p><form id="dept"><label>Add department<input name="name" required></label><button>Add</button></form></div>`;$('#settings').onsubmit=async e=>{e.preventDefault();try{check(await s.from('settings').update({days:Number(new FormData(e.target).get('days'))}).eq('id',1));await render()}catch(e){notify(e.message)}};$('#dept').onsubmit=async e=>{e.preventDefault();try{check(await s.from('departments').insert({name:new FormData(e.target).get('name')}));await render()}catch(e){notify(e.message)}};return}
-v.innerHTML=`<div class="filters"><input id="q" placeholder="Search partner" value="${esc(filter.q)}"><select id="dept"><option value="">All departments</option>${options(departments,filter.dept)}</select><select id="category"><option value="">All categories</option>${options(['Local','International'],filter.category)}</select><select id="status"><option value="">All statuses</option>${options(['Active','Inactive'],filter.status)}</select></div><div class="actions">${edit()&&page==='Partnerships'?'<button class="primary" id="add">Add agreement</button>':''}${page==='Reports'?'<button id="csv">Export CSV</button><button id="print">Print / Save PDF</button>':''}</div><p id="count"></p><div id="rows"></div>`;const refresh=()=>{const rows=visible();$('#count').textContent=rows.length+' records';$('#rows').innerHTML=table(rows);bindRows()};for(const k of ['q','dept','category','status'])$('#'+k).oninput=e=>{filter[k]=e.target.value;refresh()};refresh();if($('#add'))$('#add').onclick=()=>recordForm();if($('#csv'))$('#csv').onclick=async()=>{try{check(await s.rpc('log_report'));const cell=x=>'"'+String(x??'').replace(/^[=+@\-]/,"'$&").replaceAll('"','""')+'"';const csv=[['Partner','Department','Category','Signed','Expires','Status'],...visible().map(r=>[r.name,r.dept,r.category,r.signed,r.expiry,r.status])].map(r=>r.map(cell).join(',')).join('\r\n');const url=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));const a=document.createElement('a');a.href=url;a.download='partnership-report.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}catch(e){notify(e.message)}};if($('#print'))$('#print').onclick=async()=>{try{check(await s.rpc('log_report'));window.print()}catch(e){notify(e.message)}}}
+if(page==='Settings'){v.innerHTML=`<div class="card"><form id="settings" novalidate><div class="form-group"><label for="days">Expiration warning period (days)</label><input id="days" name="days" type="number" inputmode="numeric" min="1" max="365" value="${days}" required data-required="1" data-rule="digits" data-validate="number"><p class="field-error" hidden></p></div><button class="primary">Save</button></form></div><div class="card"><h2>Departments</h2><p>${departments.map(esc).join(' · ')}</p><form id="dept" novalidate><div class="form-group"><label for="deptName">Add department</label><input id="deptName" name="name" required data-required="1" data-validate="text" data-rule="alnum" placeholder="e.g. College of Engineering"><p class="field-error" hidden></p></div><button>Add</button></form></div>`;attachValidation(v);$('#settings').onsubmit=async e=>{e.preventDefault();if(!checkForm(e.target))return;try{check(await s.from('settings').update({days:Number(new FormData(e.target).get('days'))}).eq('id',1));await render()}catch(e){notify(e.message)}};$('#dept').onsubmit=async e=>{e.preventDefault();if(!checkForm(e.target))return;try{check(await s.from('departments').insert({name:clean(new FormData(e.target).get('name'))}));await render()}catch(e){notify(e.message)}};return}
+v.innerHTML=`<div class="filters"><input id="q" placeholder="Search partner" value="${esc(filter.q)}"><select id="dept"><option value="">All departments</option>${options(departments,filter.dept)}</select><select id="category"><option value="">All categories</option>${options(['Local','International'],filter.category)}</select><select id="status"><option value="">All statuses</option>${options(['Active','Inactive'],filter.status)}</select></div><div class="actions">${edit()&&page==='Partnerships'?'<button class="primary" id="add">Add MOA</button>':''}${page==='Reports'?'<button id="csv">Export CSV</button><button id="print">Print / Save PDF</button>':''}</div><p id="count"></p><div id="rows"></div>`;const refresh=()=>{const rows=visible();$('#count').textContent=rows.length+' records';$('#rows').innerHTML=table(rows);bindRows()};for(const k of ['q','dept','category','status'])$('#'+k).oninput=e=>{filter[k]=e.target.value;refresh()};refresh();if($('#add'))$('#add').onclick=()=>recordForm();if($('#csv'))$('#csv').onclick=async()=>{try{check(await s.rpc('log_report'));const cell=x=>'"'+String(x??'').replace(/^[=+@\-]/,"'$&").replaceAll('"','""')+'"';const csv=[['Partner','Department','Category','Signed','Expires','Status'],...visible().map(r=>[r.name,r.dept,r.category,r.signed,r.expiry||'',r.status])].map(r=>r.map(cell).join(',')).join('\r\n');const url=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));const a=document.createElement('a');a.href=url;a.download='partnership-report.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}catch(e){notify(e.message)}};if($('#print'))$('#print').onclick=async()=>{try{check(await s.rpc('log_report'));window.print()}catch(e){notify(e.message)}}}
 try{const cfg=await fetch('/api/config').then(r=>r.json()).catch(()=>({}));if(!cfg.url||!cfg.key)throw Error('Missing Supabase environment variables. See README.');s=createClient(cfg.url,cfg.key);await start()}catch(e){fail(e)}

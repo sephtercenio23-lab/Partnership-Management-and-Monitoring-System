@@ -151,6 +151,62 @@ dialog{border:0;border-radius:14px;width:min(580px,calc(100% - 24px));max-height
 dialog::backdrop{background:rgba(11,34,27,.5);backdrop-filter:blur(3px)}
 dialog::backdrop{background:rgb(11 34 27 / .55)}
 dialog form{display:grid;gap:14px}
+
+/* ---------- Centered modal overlay ----------
+   Fixed full-screen overlay rendered at the root of <body>. Flex centering
+   works on laptop, iPad and mobile; 100dvh keeps the card centered when the
+   mobile browser toolbar shows or hides. */
+.modal-overlay{
+  position:fixed;inset:0;z-index:4000;
+  display:flex;align-items:center;justify-content:center;
+  padding:16px;
+  background:rgba(11,34,27,.55);
+  -webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px);
+  overflow-y:auto;overflow-x:hidden;
+  -webkit-overflow-scrolling:touch;
+}
+.modal-overlay[hidden]{display:none!important}
+.modal-card{
+  width:100%;max-width:440px;
+  max-height:calc(100vh - 32px);max-height:calc(100dvh - 32px);
+  overflow-y:auto;margin:0;
+  background:var(--card);color:var(--text);
+  border-radius:14px;padding:26px;
+  box-shadow:0 24px 80px rgba(11,33,27,.4);
+}
+.modal-card h2{font-size:20px;margin:0 0 10px;display:block}
+.modal-card form{display:grid;gap:14px}
+.modal-card .modal-actions{margin-top:6px}
+body.modal-open{overflow:hidden}
+@supports not (height:100dvh){.modal-card{max-height:calc(100vh - 32px)}}
+
+/* ---------- Field errors ---------- */
+.form-group{margin:0 0 14px}
+.form-group:last-child{margin-bottom:0}
+.field-error{color:var(--danger);font-size:12.5px;font-weight:600;line-height:1.5;margin:6px 0 0}
+input.invalid,select.invalid,textarea.invalid{border-color:var(--danger);box-shadow:0 0 0 3px rgba(192,57,43,.12)}
+input.invalid:focus,select.invalid:focus{box-shadow:0 0 0 3px rgba(192,57,43,.2);border-color:var(--danger)}
+.optional{font-weight:500;color:var(--muted);font-size:12px}
+.detail-grid{display:grid;gap:8px}
+.detail-grid p{display:flex;gap:12px;justify-content:space-between;align-items:center;margin:0;border-bottom:1px solid var(--border);padding-bottom:8px}
+.detail-grid p span{color:var(--muted);font-size:12.5px}
+.detail-grid p b{text-align:right}
+.pill.manual{background:rgba(27,69,87,.12);color:var(--heading)}
+
+/* ---------- Password checklist ---------- */
+.pw-checklist{list-style:none;display:flex;flex-wrap:wrap;gap:6px 16px;margin:8px 0 0;padding:0}
+.pw-checklist li{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:500;color:var(--muted);transition:color .18s ease}
+.pw-checklist .tick{width:14px;height:14px;border-radius:50%;border:1.5px solid currentColor;display:inline-flex;align-items:center;justify-content:center;flex:none;font-size:9px;line-height:1}
+.pw-checklist li.ok{color:var(--green)}
+.pw-checklist li.ok .tick{background:var(--green);border-color:var(--green);color:#fff}
+.pw-checklist li.ok .tick::after{content:'✓'}
+
+/* ---------- Submit spinner ---------- */
+.btn-spinner{width:16px;height:16px;border:2px solid rgba(255,255,255,.45);border-top-color:#fff;border-radius:50%;display:inline-block;animation:btn-spin .7s linear infinite;flex:none}
+button:not(.primary)>.btn-spinner{border-color:rgba(27,69,87,.25);border-top-color:var(--heading)}
+button.busy{display:inline-flex;align-items:center;justify-content:center;gap:8px;cursor:progress}
+@keyframes btn-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.btn-spinner{animation-duration:2s}}
 #toast{position:fixed;left:50%;bottom:24px;transform:translate(-50%,16px);z-index:3000;max-width:calc(100vw - 32px);width:420px;background:var(--heading);color:#fff;border-radius:10px;padding:14px 16px;box-shadow:0 12px 32px rgba(0,0,0,.25);font-size:13.5px;line-height:1.5;display:none}
 #toast[style*="block"]{display:block!important;opacity:1;transform:translate(-50%,0)}
 [hidden]{display:none!important}
@@ -158,23 +214,29 @@ dialog form{display:grid;gap:14px}
 /* ============================================================================
    Sign-in screen — same two-column "auth" pattern as the scholarship portal
    ============================================================================ */
-.login{display:grid;grid-template-columns:1fr 1fr;min-height:100vh}
-.hero{position:sticky;top:0;align-self:start;height:100vh;background:linear-gradient(160deg,var(--heading) 0%,var(--green-dark) 100%);color:#e8f0dc;padding:clamp(30px,4vw,50px) clamp(28px,4.4vw,65px);display:flex;flex-direction:column;justify-content:space-between;overflow:hidden}
-.hero:after{content:'';position:absolute;width:640px;height:640px;border:1px solid #ffffff14;border-radius:50%;right:-260px;bottom:-320px;box-shadow:0 0 0 90px #ffffff08,0 0 0 190px #ffffff05;pointer-events:none}
+.login{display:grid;grid-template-columns:1fr 1fr;min-height:100vh;min-height:100dvh;width:100%;max-width:100%}
+.hero{position:relative;align-self:stretch;min-height:100vh;min-height:100dvh;background:linear-gradient(160deg,var(--heading) 0%,var(--green-dark) 100%);color:#e8f0dc;padding:clamp(30px,4vw,50px) clamp(28px,4.4vw,65px);display:flex;flex-direction:column;justify-content:space-between;overflow:hidden}
 .hero>*{position:relative;z-index:1}
-.hero-brand{display:flex}
 .hero-brand .brand{color:#fff;font-size:16.5px}
 .hero-brand .brand small{color:rgba(255,255,255,.6)}
 .hero-copy{display:flex;flex-direction:column;justify-content:center;padding:clamp(20px,4vh,40px) 0}
 .hero .eyebrow{display:inline-block;align-self:flex-start;background:var(--accent);color:var(--heading);border-radius:6px;font-size:11px;font-weight:600;letter-spacing:.12em;padding:6px 10px;margin:0 0 22px}
-.hero h1{margin:0 0 20px;color:var(--white);font-size:clamp(34px,3.9vw,46px);font-weight:600;line-height:1.3;letter-spacing:-.02em;max-width:560px}
+.hero h1{margin:0 0 20px;color:var(--white);font-size:clamp(30px,3.2vw,42px);font-weight:600;line-height:1.3;letter-spacing:-.02em;max-width:560px}
 .hero .hero-lead{margin:0;font-size:14px;color:rgba(255,255,255,.72);line-height:1.7}
 .hero .hero-foot{font-size:11px;color:rgba(255,255,255,.55)}
-.loginform{align-self:center;padding:clamp(32px,5vw,60px);max-width:640px;width:100%;margin:auto}
+.loginform{align-self:center;padding:clamp(32px,5vw,60px) clamp(24px,4vw,48px);max-width:640px;width:100%;margin:0 auto;min-width:0}
 .loginform form{width:100%}
+/* Sign-in lockups: logo image only — no white box, border, shadow or padding. */
+.signin-brand{gap:12px}
+.signin-brand .logo-plain{width:52px;height:52px;object-fit:contain;flex:none;background:none;border:0;border-radius:0;box-shadow:none;padding:0}
+.signin-brand.on-dark .logo-plain{width:58px;height:58px;filter:drop-shadow(0 2px 6px rgba(0,0,0,.25))}
+.hero-brand{display:flex;margin-bottom:8px}
 .loginform .card-brand{margin-bottom:22px}
 .loginform .card-brand .brand{color:var(--heading);font-size:16px}
 .loginform .card-brand .brand small{color:var(--muted)}
+.signin-brand>div{color:var(--heading);font-weight:700}
+.signin-brand.on-dark>div{color:#fff}
+.signin-brand.on-dark>div small{color:rgba(255,255,255,.65)}
 .loginform .welcome{font-size:11px;font-weight:600;letter-spacing:.14em;color:var(--muted);margin:0 0 6px;text-transform:uppercase}
 .loginform .signin-title{font-size:29px;letter-spacing:-.9px;color:var(--heading);margin:0 0 4px;display:block}
 .loginform .intro{font-size:13px;color:var(--muted);margin:13px 0 0}
@@ -212,9 +274,18 @@ dialog form{display:grid;gap:14px}
 
 /* ---------- Responsive ---------- */
 @media(max-width:1150px){
- .hero{padding:40px}
- .loginform{padding:40px}
- .hero h1{font-size:36px}
+ .hero{padding:36px 32px}
+ .loginform{padding:36px 28px}
+ .hero h1{font-size:32px}
+}
+/* Tablet (768-1023px): two columns are kept, the green panel gets narrower so
+   the form never overflows. */
+@media(min-width:768px) and (max-width:1023px){
+ .login{grid-template-columns:minmax(240px,38%) minmax(0,1fr)}
+ .hero{padding:28px 24px}
+ .hero h1{font-size:28px}
+ .hero .hero-lead{font-size:13px}
+ .loginform{padding:32px 22px;max-width:520px}
 }
 @media(max-width:900px){
  .shell,body.sidebar-collapsed .shell{padding:44px 0 0}
@@ -233,16 +304,28 @@ dialog form{display:grid;gap:14px}
  #sidebarToggleMobile .ico{color:#fff;width:18px;height:18px}
  .sidebar-mobile-close{display:block;position:absolute;top:16px;right:16px;border:0;background:transparent;color:#fff;font-size:24px;cursor:pointer;padding:4px}
  .sidebar-mobile-close .ico{width:22px;height:22px}
- .login{display:block}
- .hero{position:relative;height:auto;padding:18px 25px;align-items:center;gap:0;min-height:0}
- .hero-copy,.hero-foot{display:none}
- .hero-brand .brand{font-size:15px}
- .loginform{padding:40px 25px;max-width:100%}
- .loginform .signin-title{font-size:27px}
  .stats{grid-template-columns:1fr 1fr}
  .filters{grid-template-columns:1fr 1fr}
  .page-main{padding:20px 14px 24px}
  .page-top h1{font-size:22px}
+}
+/* Mobile (<768px): single column. The green panel becomes a short header with
+   the logo lockup only; the form sits below it with 44px+ targets and 16px
+   inputs so iOS does not zoom. */
+@media(max-width:767px){
+ .login{display:block;min-height:100dvh}
+ .hero{min-height:0;height:auto;padding:14px 18px;align-items:center;gap:0;position:relative;flex-direction:row}
+ .hero-copy,.hero-foot{display:none}
+ .signin-brand.on-dark .logo-plain{width:42px;height:42px}
+ .hero-brand .brand{font-size:15px}
+ .loginform{padding:28px 18px 36px;max-width:100%;margin:0 auto}
+ .loginform .signin-title{font-size:25px}
+ .loginform .notice{padding:12px 0}
+ .loginform input,.loginform select,.loginform button.primary,.modal-card input,.modal-card select{min-height:44px;font-size:16px}
+ .loginform button.primary{min-height:48px}
+ .modal-card{max-width:100%;padding:20px}
+ .modal-card .modal-actions{flex-direction:column-reverse;align-items:stretch}
+ .modal-card .modal-actions button{width:100%;min-height:46px}
 }
 @media(max-width:600px){
  .toast,#toast{bottom:14px;width:calc(100vw - 24px)}
@@ -253,6 +336,8 @@ dialog form{display:grid;gap:14px}
  td{display:flex;justify-content:space-between;align-items:center;gap:14px;border:none;padding:8px 14px;text-align:right;overflow-wrap:anywhere}
  td::before{content:attr(data-label);font-size:11px;text-transform:uppercase;letter-spacing:.04em;font-weight:700;color:var(--muted);text-align:left;flex-shrink:0}
  dialog{max-width:100%;max-height:92vh;border-radius:16px 16px 0 0}
+ .modal-overlay{padding:12px}
+ .modal-card{border-radius:14px;max-height:calc(100vh - 24px);max-height:calc(100dvh - 24px)}
 }
 @media(min-width:901px){
  .sidebar-toggle-bar{display:none}
@@ -286,3 +371,14 @@ dialog form{display:grid;gap:14px}
  .card,.table-wrap{border:0;box-shadow:none}
  table{white-space:normal}
 }
+
+/* ---------- Searchable partner combobox ---------- */
+.combo{position:relative}
+.combo input[type="text"]{padding-right:38px;background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(135deg,var(--muted) 50%,transparent 50%);background-position:calc(100% - 20px) 21px,calc(100% - 15px) 21px;background-size:5px 5px,5px 5px;background-repeat:no-repeat}
+.combo-list{position:absolute;z-index:20;left:0;right:0;top:calc(100% + 4px);max-height:240px;overflow-y:auto;list-style:none;margin:0;padding:4px;background:#fff;border:1.5px solid var(--border);border-radius:10px;box-shadow:0 16px 40px rgba(11,33,27,.18)}
+.combo-list[hidden]{display:none!important}
+.combo-option{padding:10px 12px;border-radius:8px;font-size:14px;cursor:pointer;line-height:1.35;overflow-wrap:anywhere}
+.combo-option:hover,.combo-option.active{background:rgba(56,118,29,.1);color:var(--green-dark)}
+.combo-option.combo-new{color:var(--green);font-weight:600;border-top:1px solid var(--border);margin-top:4px}
+.combo-empty{padding:10px 12px;font-size:13px;color:var(--muted)}
+.form-hint.new{color:var(--green);font-weight:600}
