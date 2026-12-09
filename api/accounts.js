@@ -26,11 +26,22 @@ function bad(message){const e=Error(message);e.status=400;return e}
    instead of returning a bare 400 that the browser only prints to the console. */
 const SCHEMA_DRIFT=/42703|42P01|42883|PGRST20[2-5]|does not exist|Could not find the (table|function)|has no field/i;
 const SCHEMA_HINT='The Supabase database is missing part of the current schema, so this action cannot run. Open Supabase -> SQL Editor, paste the whole contents of supabase/fix-notifications-404.sql (or the full supabase/schema.sql) and press Run, then reload the site and retry.';
-function schemaError(e){
-  if(!SCHEMA_DRIFT.test(String(e?.code||'')+' '+String(e?.message||'')))return null;
-  const x=Error(SCHEMA_HINT);
+/* service_role bypasses RLS but NOT ordinary SQL privileges. Without the GRANTs
+   the API writes fail with 42501, which is what surfaced as
+   "permission denied for table profiles" when creating an account. */
+const PERMISSION_DENIED=/42501|permission denied for (table|relation|schema|sequence|function)/i;
+const PERMISSION_HINT='The Supabase database is missing the privileges the server needs. Open Supabase -> SQL Editor, paste the whole contents of supabase/fix-client-permissions.sql (or the full supabase/schema.sql) and press Run, then reload the site and retry.';
+/* Turn an infrastructure failure into an instruction the operator can act on,
+   instead of a bare 400 they can only see in the console. */
+function actionableError(e){
+  const msg=String(e?.message||e||''), text=String(e?.code||'')+' '+msg;
+  let hint='';
+  if(SCHEMA_DRIFT.test(text))hint=SCHEMA_HINT;
+  else if(PERMISSION_DENIED.test(text))hint=PERMISSION_HINT;
+  if(!hint)return null;
+  const x=Error(hint);
   x.status=500;
-  x.detail=e?.message||'';
+  x.detail=msg;
   return x;
 }
 
@@ -69,7 +80,7 @@ export default async function handler(req,res){
   const s=serverSupabase();
   const {data:{user},error}=await s.auth.getUser(token); if(error||!user)return res.status(401).json({error:'Invalid session. Sign in again and retry.'});
   const {data:actor,error:profileError}=await s.from('profiles').select('*').eq('id',user.id).maybeSingle();
-  if(profileError)throw schemaError(profileError)||profileError;
+  if(profileError)throw actionableError(profileError)||profileError;
   if(!actor)return res.status(403).json({error:'No profile for this login was found by the account API. Confirm that Vercel SUPABASE_URL points to the same Supabase project as this site and that the signed-in user has a profiles row.'});
   if(!actor.active)return res.status(403).json({error:'This account is deactivated. Ask a Super Admin to reactivate it.'});
   if(!['admin','super_admin'].includes(actor.role))return res.status(403).json({error:'Only an active Admin or Super Admin can manage accounts.'});
@@ -97,7 +108,7 @@ export default async function handler(req,res){
     if(r.error)throw r.error;
     id=r.data.user.id;
     const p=await s.from('profiles').insert({id,name:v.name,email:v.email,role:v.role,dept:v.dept});
-    if(p.error){await s.auth.admin.deleteUser(id);throw schemaError(p.error)||p.error;}
+    if(p.error){await s.auth.admin.deleteUser(id);throw actionableError(p.error)||p.error;}
   } else {
     const {data}=await s.from('profiles').select('*').eq('id',id).single();
     target=data;
@@ -141,7 +152,7 @@ export default async function handler(req,res){
  }catch(e){
    /* Schema drift arrives from anywhere in the handler; always answer with the
       actionable instruction rather than a bare 400 the operator cannot decode. */
-   const x=schemaError(e)||e;
+   const x=actionableError(e)||e;
    return res.status(x.status||400).json({error:x.message||'Request failed',detail:x.detail||undefined});
  }
 }
