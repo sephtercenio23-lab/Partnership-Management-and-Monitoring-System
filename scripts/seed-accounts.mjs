@@ -12,9 +12,9 @@
 import {createClient} from '@supabase/supabase-js';
 
 const url=process.env.SUPABASE_URL;
-const key=process.env.SUPABASE_SECRET_KEY;
+const key=process.env.SUPABASE_SECRET_KEY||process.env.SUPABASE_SERVICE_ROLE_KEY;
 if(!url||!key){
-  console.error('Set SUPABASE_URL and SUPABASE_SECRET_KEY before running this script.');
+  console.error('Set SUPABASE_URL and SUPABASE_SECRET_KEY (or SUPABASE_SERVICE_ROLE_KEY) before running this script.');
   process.exit(1);
 }
 

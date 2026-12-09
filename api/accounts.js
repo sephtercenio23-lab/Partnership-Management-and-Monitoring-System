@@ -1,4 +1,4 @@
-import {createClient} from '@supabase/supabase-js';
+import {serverSupabase} from './supabase.js';
 
 /* ============================================================================
    Server-side account + content validation.
@@ -53,10 +53,13 @@ export default async function handler(req,res){
  if(req.method!=='POST') return res.status(405).json({error:'Method not allowed'});
  try{
   const token=req.headers.authorization?.match(/^Bearer (.+)$/)?.[1]; if(!token)return res.status(401).json({error:'Sign in required'});
-  const s=createClient(process.env.SUPABASE_URL,process.env.SUPABASE_SECRET_KEY,{auth:{persistSession:false,autoRefreshToken:false}});
-  const {data:{user},error}=await s.auth.getUser(token); if(error||!user)return res.status(401).json({error:'Invalid session'});
-  const {data:actor}=await s.from('profiles').select('*').eq('id',user.id).single();
-  if(!actor?.active||!['admin','super_admin'].includes(actor.role))return res.status(403).json({error:'Forbidden'});
+  const s=serverSupabase();
+  const {data:{user},error}=await s.auth.getUser(token); if(error||!user)return res.status(401).json({error:'Invalid session. Sign in again and retry.'});
+  const {data:actor,error:profileError}=await s.from('profiles').select('*').eq('id',user.id).maybeSingle();
+  if(profileError)throw profileError;
+  if(!actor)return res.status(403).json({error:'No profile for this login was found by the account API. Confirm that Vercel SUPABASE_URL points to the same Supabase project as this site and that the signed-in user has a profiles row.'});
+  if(!actor.active)return res.status(403).json({error:'This account is deactivated. Ask a Super Admin to reactivate it.'});
+  if(!['admin','super_admin'].includes(actor.role))return res.status(403).json({error:'Only an active Admin or Super Admin can manage accounts.'});
   /* The Admin can never create, edit, deactivate or assign a Super Admin. */
   const allowed=actor.role==='super_admin'?['dean','staff','admin','super_admin']:['dean','staff','admin'];
 

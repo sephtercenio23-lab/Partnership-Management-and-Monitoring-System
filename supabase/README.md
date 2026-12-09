@@ -64,12 +64,31 @@ npm run check
 
 The schema was never installed. Run all of `schema.sql`.
 
+## Console 404s for `moa_status` / `sync_notifications`
+
+These are database objects, not Vercel API routes. They are created by the
+current `schema.sql`. Run the whole file in Supabase → SQL Editor, confirm it
+finishes successfully, and reload the site. It is safe to rerun and does not
+delete existing agreement data.
+
+## Account creation API returns 403
+
+The account endpoint checks the authenticated user's profile server-side. It
+now distinguishes a missing profile, a deactivated account, and a non-admin
+role. If the portal says Admin but the account action says the profile is
+missing, make sure the site and API use the same Supabase project: Vercel's
+`SUPABASE_URL` and server-only key (`SUPABASE_SECRET_KEY` or legacy
+`SUPABASE_SERVICE_ROLE_KEY`) must match the project whose publishable/anon key
+is configured for the browser. Do not paste the server-only key into frontend
+code.
+
 ## Still 403 / empty screens?
 
 * The signed-in account has no `profiles` row → run step 4 above.
 * `active = false` on the profile → the app signs you out by design.
 * Confirm the Vercel environment variables (`SUPABASE_URL`,
-  `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY`) and that the deployment
+  `SUPABASE_PUBLISHABLE_KEY` or `SUPABASE_ANON_KEY`, and
+  `SUPABASE_SECRET_KEY` or `SUPABASE_SERVICE_ROLE_KEY`) and that the deployment
   points at the **same** Supabase project you edited.
 * To check privileges as a signed-in user in SQL Editor:
   ```sql
