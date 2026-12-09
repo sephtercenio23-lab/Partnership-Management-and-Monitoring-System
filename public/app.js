@@ -3,8 +3,8 @@ import {injectSpeedInsights} from 'https://esm.sh/@vercel/speed-insights@2.1.1';
 injectSpeedInsights();
 const $=s=>document.querySelector(s), app=$('#app'), modalEl=$('#modal');
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const roles={dean:'Dean / Department Head',staff:'Authorized Staff',admin:'Admin',super_admin:'Super Admin'};
-let s,profile,records=[],departments=[],partners=[],days=30,page='Dashboard',filter={q:'',dept:'',category:'',status:''},me=null;
+const roles={dean:'Dean / Department Head',staff:'Partnership Office Director / Authorized Staff',admin:'Admin',super_admin:'Super Admin'};
+let s,profile,records=[],departments=[],partners=[],days=30,page='Dashboard',filter={q:'',dept:'',category:'',status:''},me=null,notifications=[],unread=0;
 const edit=()=>['staff','super_admin'].includes(profile.role), accounts=()=>['admin','super_admin'].includes(profile.role), superUser=()=>profile.role==='super_admin';
 const LOGO='pu-logo.png';
 const CREST='pu-crest.png';
@@ -262,7 +262,9 @@ function login(){
    try{await s.rpc('log_login')}catch(ignore){}
    await start();
   }catch(err){
-   notify(/invalid login/i.test(err?.message)?'Invalid email or password.':(err?.message||'Could not sign in.'));
+   const invalid=/invalid login/i.test(err?.message);
+   if(invalid){try{await s.rpc('log_failed_login',{p_email:email})}catch(ignore){}}
+   notify(invalid?'Invalid email or password.':(err?.message||'Could not sign in.'));
   }finally{
    delete f.dataset.busy;
    if(btn.isConnected)restore();
@@ -307,11 +309,14 @@ function forgotDialog(email=''){
  };
 }
 
-async function signOut(){try{await s.auth.signOut()}catch(e){}records=[];profile=null;me=null;document.body.classList.remove('open','sidebar-collapsed');login()}
+async function signOut(){try{await s.auth.signOut()}catch(e){}records=[];notifications=[];unread=0;profile=null;me=null;document.body.classList.remove('open','sidebar-collapsed');login()}
 
 async function start(){try{const {data:{session}}=await s.auth.getSession();if(!session){login();return}me=session.user;profile=check(await s.from('profiles').select('*').eq('id',session.user.id).single());if(!profile.active){await s.auth.signOut();login();throw Error('Account deactivated')}page=profile.role==='admin'?'Accounts':'Dashboard';await render()}catch(e){fail(e)}}
 async function load(){
- if(profile.role==='admin')return;
+ if(profile.role==='admin'){
+  departments=check(await s.from('departments').select('*').order('name')).map(x=>x.name);
+  return;
+ }
  [records,departments]=await Promise.all([s.from('moa_status').select('*').order('id',{ascending:false}).then(check),s.from('departments').select('*').order('name').then(check)]);
  departments=departments.map(x=>x.name);
  /* Partner dropdown source: the partners table, with the names already stored
@@ -323,8 +328,9 @@ async function load(){
  days=check(await s.from('settings').select('days').eq('id',1).single()).days;
 }
 const PAGES={
- Dashboard:{icon:'dashboard'},Partnerships:{icon:'award'},Alerts:{icon:'bell'},Reports:{icon:'report'},Archives:{icon:'archive'},
- Accounts:{icon:'users'},'Audit log':{icon:'history'},Settings:{icon:'settings'}};
+ Dashboard:{icon:'dashboard'},Partners:{icon:'users'},MOAs:{icon:'award'},Reports:{icon:'report'},Archive:{icon:'archive'},
+ Notifications:{icon:'bell'},Accounts:{icon:'users'},'My Account':{icon:'user'},
+ 'Audit log':{icon:'history'},Settings:{icon:'settings'}};
 const ICONS={
  dashboard:'<path d="M3 3h7v7H3zM14 3h7v4h-7zM14 10h7v11h-7zM3 13h7v8H3z"/>',
  award:'<circle cx="12" cy="9" r="5.5"/><path d="M8.2 13.4 7 21l5-2.6L17 21l-1.2-7.6"/>',
@@ -361,9 +367,43 @@ function wirePasswordToggles(root=document){
     b.title=show?'Hide password':'Show password';input.focus({preventScroll:true});
   }});
 }
-function nav(){return [...(profile.role==='admin'?[]:['Dashboard','Partnerships','Alerts','Reports',...(edit()?['Archives']:[])]),...(accounts()?['Accounts','Audit log']:[]),...(superUser()?['Settings']:[])]}
-const initials=n=>String(n||'?').trim().split(/\s+/).slice(0,2).map(w=>w[0]||'').join('').toUpperCase()||'?'
-async function render(){try{await load();app.className='';
+function nav(){
+ if(profile.role==='admin')return ['Accounts','Notifications','My Account','Audit log'];
+ if(profile.role==='dean')return ['Dashboard','Partners','MOAs','Reports','Notifications','My Account'];
+ if(profile.role==='staff')return ['Dashboard','Partners','MOAs','Reports','Archive','Notifications','My Account'];
+ return ['Dashboard','Partners','MOAs','Reports','Archive','Notifications','Accounts','My Account','Audit log','Settings'];
+}
+const initials=n=>String(n||'?').trim().split(/\s+/).slice(0,2).map(w=>w[0]||'').join('').toUpperCase()||'?';
+const when=d=>{const x=new Date(d);return Number.isNaN(x.getTime())?'':x.toLocaleString()};
+function notifItem(n){
+ return `<div class="notif-item${n.read_at?'':' unread'}"><div><b>${esc(n.title)}</b><p>${esc(n.detail||'')}</p><small>${esc(when(n.created_at))}</small></div></div>`;
+}
+function paintBell(){
+ const count=$('#bellCount');
+ if(count){count.textContent=String(unread);count.hidden=unread===0}
+ const list=$('#notifList');
+ if(list)list.innerHTML=notifications.slice(0,8).map(notifItem).join('')||'<p class="notif-empty">No notifications.</p>';
+}
+async function loadNotifications(){
+ try{
+  await s.rpc('sync_notifications');
+  notifications=check(await s.from('notifications').select('*').order('created_at',{ascending:false}).limit(50))||[];
+  unread=notifications.filter(n=>!n.read_at).length;
+ }catch(e){notifications=[];unread=0}
+}
+async function markAllRead(){
+ try{
+  await s.rpc('mark_notifications_read',{p_ids:null});
+  const stamp=new Date().toISOString();
+  notifications=notifications.map(n=>n.read_at?n:{...n,read_at:stamp});
+  unread=0;
+ }catch(e){notify(e.message)}
+}
+document.addEventListener('click',e=>{
+ const p=$('#notifPanel');
+ if(p&&!p.hidden&&!e.target.closest('.notif-wrap'))p.hidden=true;
+});
+async function render(){try{await load();await loadNotifications();app.className='';
  const links=nav().map(n=>`<button type="button" class="sidebar-link${page===n?' active':''}" data-page="${n}" title="${n}">${icon(PAGES[n]?.icon||'dashboard')}<span class="nav-label">${n}</span></button>`).join('');
  const collapsed=localStorage.getItem('pu.nav')==='collapsed';
  document.body.classList.toggle('sidebar-collapsed',collapsed);
@@ -374,9 +414,25 @@ async function render(){try{await load();app.className='';
  </nav>
  <button type="button" class="sidebar-toggle" id="sidebarToggle" aria-label="Collapse navigation">${icon('sidebar')}</button>
  <div class="sidebar-toggle-bar"><div class="brand-mini">${icon('award')}<span>Partnership Portal</span></div><button type="button" class="sidebar-toggle" id="sidebarToggleMobile" aria-label="Open navigation">${icon('menu')}</button></div>
- <main class="page-main"><div class="page-top"><div><div class="eyebrow">Panpacific University partnership portal</div><h1>${page}</h1></div></div><section class="content"><div id="view"></div></section></main></div>`;
+ <main class="page-main"><div class="page-top"><div><div class="eyebrow">Panpacific University partnership portal</div><h1>${page}</h1></div>
+  <div class="notif-wrap">
+   <button type="button" class="bell-btn" id="bell" aria-label="Notifications" aria-expanded="false">${icon('bell')}<span class="bell-count" id="bellCount" hidden>0</span></button>
+   <div class="notif-panel" id="notifPanel" hidden>
+    <div class="notif-head"><b>Notifications</b><button type="button" class="linklike" id="markAll">Mark all read</button></div>
+    <div class="notif-list" id="notifList"></div>
+    <button type="button" class="notif-all" id="viewAllNotif">View all notifications</button>
+   </div>
+  </div></div><section class="content"><div id="view"></div></section></main></div>`;
  document.querySelectorAll('[data-page]').forEach(b=>b.onclick=()=>{page=b.dataset.page;document.body.classList.remove('nav-open');render()});
  $('#home').onclick=e=>{e.preventDefault();page=profile.role==='admin'?'Accounts':'Dashboard';render()};
+ const bell=$('#bell'),panel=$('#notifPanel');
+ if(bell&&panel){
+  paintBell();
+  bell.onclick=async e=>{e.stopPropagation();const open=panel.hidden;panel.hidden=!open;bell.setAttribute('aria-expanded',String(open));if(open){await markAllRead();paintBell();}};
+  panel.onclick=e=>e.stopPropagation();
+  $('#markAll').onclick=async e=>{e.stopPropagation();await markAllRead();paintBell();};
+  $('#viewAllNotif').onclick=()=>{panel.hidden=true;page='Notifications';render();};
+ }
  $('#logout').onclick=()=>{if(confirm('Sign out of the partnership portal?'))signOut()};
  $('#sidebarToggle').onclick=()=>{const c=document.body.classList.toggle('sidebar-collapsed');localStorage.setItem('pu.nav',c?'collapsed':'open');document.getElementById('sidebar').classList.toggle('collapsed',c)};
  document.getElementById('sidebar').classList.toggle('collapsed',collapsed);
@@ -400,7 +456,7 @@ function dialog(title,body,submit,{label='Save'}={}){
   form.dataset.busy='1';
   const btn=form.querySelector('button[type="submit"]');
   const restore=busy(btn,'Saving...');
-  try{await submit(new FormData(form));closeModal();await render();notify('Saved successfully')}
+  try{const result=await submit(new FormData(form));if(result===false)return;closeModal();await render();notify('Saved successfully')}
   catch(err){notify(err?.message||'Could not save the record.')}
   finally{delete form.dataset.busy;if(btn.isConnected)restore()}
  };
@@ -428,7 +484,11 @@ function wirePartnerCombo(){
   const exact=base.find(p=>p.toLowerCase()===lower);
   if(q&&!exact)opts.push({kind:'new',value:q,label:`+ Add “${q}” as new partner`});
   if(q&&exact){hint.textContent=`“${exact}” is already in the list — the saved spelling will be used.`;hint.classList.remove('new')}
-  else if(q){hint.textContent=`New partner “${q}” will be added to the list with this MOA.`;hint.classList.add('new')}
+  else if(q){
+   const sim=similarPartners(q);
+   if(sim.length){hint.textContent=`Similar saved partner: “${sim[0]}”. Check the spelling before adding a new one.`;hint.classList.add('new')}
+   else{hint.textContent=`New partner “${q}” will be added to the list with this MOA.`;hint.classList.add('new')}
+  }
   else{hint.textContent=`Type to search the ${base.length} saved partners, or add a new one.`;hint.classList.remove('new')}
   list.innerHTML=opts.length
     ?opts.map((o,i)=>`<li role="option" id="partner-opt-${i}" data-index="${i}" aria-selected="false" class="combo-option${o.kind==='new'?' combo-new':''}">${esc(o.label)}</li>`).join('')
@@ -466,11 +526,40 @@ function wirePartnerCombo(){
  list.addEventListener('mousemove',e=>{const li=e.target.closest('[data-index]');if(li)setActive(Number(li.dataset.index))});
  input.addEventListener('blur',()=>setTimeout(close,140));
 }
+const normPartner=s=>String(s||'').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g,' ').trim();
+function editDistance(a,b){
+ const m=a.length,n=b.length;
+ if(!m)return n;if(!n)return m;
+ let prev=Array.from({length:n+1},(_,i)=>i);
+ for(let i=1;i<=m;i++){
+  const cur=[i];
+  for(let j=1;j<=n;j++)cur[j]=Math.min(prev[j]+1,cur[j-1]+1,prev[j-1]+(a[i-1]===b[j-1]?0:1));
+  prev=cur;
+ }
+ return prev[n];
+}
+function similarPartners(name){
+ const n=normPartner(name);
+ if(n.length<3)return[];
+ return partners.filter(p=>{
+  const q=normPartner(p);
+  if(!q)return false;
+  if(q===n)return true;
+  const min=Math.min(n.length,q.length);
+  return q.includes(n)||n.includes(q)||editDistance(n,q)<=(min<5?1:2);
+ }).sort((a,b)=>editDistance(n,normPartner(a))-editDistance(n,normPartner(b))).slice(0,3);
+}
 function recordForm(r={}){
  const isNew=!r.id;
  const deptOptions=`<option value="">Select department</option>`+departments.map(d=>`<option ${d===r.dept?'selected':''}>${esc(d)}</option>`).join('');
  const catOptions=`<option value="">Select category</option>`+['Local','International'].map(c=>`<option ${c===r.category?'selected':''}>${esc(c)}</option>`).join('');
  dialog(isNew?'Add MOA':'Edit MOA',`
+  <div class="form-group">
+    <label for="moaTitle">MOA title</label>
+    <input id="moaTitle" name="title" type="text" required data-required="1" data-validate="text" maxlength="200" autocomplete="off" value="${esc(r.title||'')}" placeholder="e.g. Academic Partnership Agreement 2026">
+    <p class="form-hint">Type the title of the MOA while uploading the signed copy.</p>
+    <p class="field-error" hidden></p>
+  </div>
   <div class="form-group">
     <label for="partnerInput">Partner name</label>
     <div class="combo" id="partnerCombo">
@@ -488,6 +577,9 @@ function recordForm(r={}){
   <div class="form-group"><label for="moaFile">Signed MOA copy <span class="optional">(optional PDF, max 10 MB)</span></label><input id="moaFile" type="file" name="file" accept="application/pdf" data-validate="file"><p class="field-error" hidden></p></div>
   <p class="form-hint">Status is not entered here. It is computed from the current Philippine date: Active until the expiration date passes, then Inactive. An MOA without an expiration date stays Active until the Authorized Staff mark it Inactive.</p>
  `,async f=>{
+  const title=clean(f.get('title'));
+  if(!title)throw Error('Enter the MOA title.');
+  if(title.length>200)throw Error('MOA title is too long.');
   const typed=clean(f.get('name'));
   if(!typed)throw Error('Choose or type a partner name.');
   if(typed.length>160)throw Error('Partner name is too long.');
@@ -499,7 +591,9 @@ function recordForm(r={}){
   const category=String(f.get('category')||'').trim();
   if(!dept||!category||!signed)throw Error('Complete the required fields.');
   if(expiry&&expiry<signed)throw Error('Expiration date cannot be earlier than the date signed.');
-  const payload={name:known||typed,dept,category,signed,expiry:expiry||null};
+  const payload={title,name:known||typed,dept,category,signed,expiry:expiry||null};
+  const similar=known?[]:similarPartners(payload.name);
+  if(similar.length&&!confirm(`This partner name looks like an existing one:\n\n${similar.join('\n')}\n\nSave “${payload.name}” as a new partner anyway?`))return false;
   const file=f.get('file');
   if(file&&file.size){
    if(file.size>10*1024*1024)throw Error('The PDF must be 10 MB or smaller.');
@@ -518,32 +612,101 @@ function recordForm(r={}){
 }
 function detail(r){
  dialog('Agreement details',`<div class="detail-grid">
+  <p><span>MOA title</span><b>${esc(r.title||'—')}</b></p>
   <p><span>Partner</span><b>${esc(r.name)}</b></p>
   <p><span>Department</span><b>${esc(r.dept)}</b></p>
   <p><span>Category</span><b>${esc(r.category)}</b></p>
   <p><span>Date signed</span><b>${esc(r.signed)}</b></p>
   <p><span>Expiration</span><b>${esc(r.expiry||'No expiration date')}</b></p>
   <p><span>Status</span><b><span class="pill ${r.status}">${esc(r.status)}</span>${r.marked_inactive?' <span class="pill manual">Marked inactive</span>':''}</b></p>
+  ${r.marked_inactive?`<p><span>Inactive reason</span><b>${esc(r.inactive_reason||'—')}</b></p><p><span>Inactive date</span><b>${esc(r.inactive_date||'—')}</b></p>`:''}
  </div>
  <h3>Renewal history</h3>${(r.history||[]).map(h=>`<p>${esc(h.signed)} – ${esc(h.expiry)}</p>`).join('')||'<p class="muted">No previous dates.</p>'}${r.file_path?'<button type="button" id="file" class="btn-outline">Open signed MOA</button>':''}`,null);
  if(r.file_path)$('#file').onclick=async()=>{try{const a=check(await s.storage.from('moa-documents').createSignedUrl(r.file_path,60));location.href=a.signedUrl}catch(e){notify(e.message)}};
 }
-const visible=()=>records.filter(r=>(page==='Archives'?r.archived:!r.archived)&&(page!=='Alerts'||r.expiring)&&(!filter.q||r.name.toLowerCase().includes(filter.q.toLowerCase()))&&(!filter.dept||r.dept===filter.dept)&&(!filter.category||r.category===filter.category)&&(!filter.status||r.status===filter.status));
-function table(rows){return `<div class="table-wrap"><table><thead><tr><th>Partner</th><th>Department</th><th>Category</th><th>Signed</th><th>Expires</th><th>Status</th><th>Actions</th></tr></thead><tbody>${rows.map(r=>`<tr><td>${esc(r.name)}</td><td>${esc(r.dept)}</td><td>${esc(r.category)}</td><td>${esc(r.signed)}</td><td>${esc(r.expiry||'—')}</td><td><span class="pill ${r.status}">${r.status}</span>${r.marked_inactive?' <span class="pill manual">Marked</span>':''}${r.expiring?' <span class="pill warning">Expiring soon</span>':''}</td><td><button data-view="${r.id}">View</button>${edit()&&!r.archived&&page!=='Reports'?` <button data-edit="${r.id}">Edit</button>${r.marked_inactive?` <button data-activate="${r.id}">Set active</button>`:` <button data-inactivate="${r.id}">Mark inactive</button>`} <button data-archive="${r.id}">Archive</button>`:''}</td></tr>`).join('')||'<tr><td colspan="7">No records found.</td></tr>'}</tbody></table></div>`}
+const visible=()=>records.filter(r=>(page==='Archive'?r.archived:!r.archived)&&(!filter.q||`${r.title||''} ${r.name}`.toLowerCase().includes(filter.q.toLowerCase()))&&(!filter.dept||r.dept===filter.dept)&&(!filter.category||r.category===filter.category)&&(!filter.status||r.status===filter.status));
+function rowActions(r){
+ let a=`<button data-view="${r.id}">View</button>`;
+ if(!edit())return a;
+ if(r.archived)return a+` <button data-restore="${r.id}">Restore</button>`;
+ if(page==='Reports')return a;
+ return a+` <button data-edit="${r.id}">Edit</button>${r.marked_inactive?` <button data-activate="${r.id}">Set active</button>`:` <button data-inactivate="${r.id}">Mark inactive</button>`} <button data-archive="${r.id}">Archive</button>`;
+}
+function table(rows){return `<div class="table-wrap"><table><thead><tr><th>MOA title</th><th>Partner</th><th>Department</th><th>Category</th><th>Signed</th><th>Expires</th><th>Status</th><th>Actions</th></tr></thead><tbody>${rows.map(r=>`<tr><td>${esc(r.title||'—')}</td><td>${esc(r.name)}</td><td>${esc(r.dept)}</td><td>${esc(r.category)}</td><td>${esc(r.signed)}</td><td>${esc(r.expiry||'—')}</td><td><span class="pill ${r.status}">${r.status}</span>${r.archived?' <span class="pill manual">Archived</span>':''}${r.marked_inactive?' <span class="pill manual">Marked</span>':''}${r.expiring?' <span class="pill warning">Expiring soon</span>':''}</td><td>${rowActions(r)}</td></tr>`).join('')||'<tr><td colspan="8">No records found.</td></tr>'}</tbody></table></div>`}
 function bindRows(){
  const actions=[
   ['view',detail],
   ['edit',recordForm],
-  ['inactivate',async r=>{if(!confirm('Mark this MOA as Inactive? The record itself is kept.'))return;try{check(await s.from('moas').update({marked_inactive:true}).eq('id',r.id));await render();notify('MOA marked Inactive')}catch(e){notify(e.message)}}],
+  ['inactivate',r=>{
+   dialog('Mark MOA inactive',`
+    <p>Tell why this MOA is being marked Inactive. The record itself is kept.</p>
+    <div class="form-group"><label for="inactiveReason">Reason</label><textarea id="inactiveReason" name="reason" rows="3" required data-required="1" data-validate="text" maxlength="500"></textarea><p class="field-error" hidden></p></div>
+    <div class="form-group"><label for="inactiveDate">Date marked inactive</label><input id="inactiveDate" name="inactive_date" type="date" required data-required="1" data-validate="date" data-rule="date" value="${todayPH()}" max="${todayPH()}"><p class="field-error" hidden></p></div>
+   `,async f=>{
+    const reason=clean(f.get('reason')), date=String(f.get('inactive_date')||'').trim();
+    if(!reason)throw Error('Enter the reason for marking this MOA inactive.');
+    if(!date)throw Error('Choose the date this MOA was marked inactive.');
+    check(await s.from('moas').update({marked_inactive:true,inactive_reason:reason,inactive_date:date}).eq('id',r.id));
+   },{label:'Mark inactive'});
+  }],
   ['activate',async r=>{if(!confirm('Set this MOA back to Active?'))return;try{check(await s.from('moas').update({marked_inactive:false}).eq('id',r.id));await render();notify('MOA set to Active')}catch(e){notify(e.message)}}],
-  ['archive',async r=>{if(confirm('Archive this agreement? It stays stored but leaves the active lists.')){try{check(await s.from('moas').update({archived:true}).eq('id',r.id));await render()}catch(e){notify(e.message)}}}]
+  ['archive',async r=>{if(confirm('Archive this agreement? It stays stored but leaves the active lists.')){try{check(await s.from('moas').update({archived:true}).eq('id',r.id));await render()}catch(e){notify(e.message)}}}],
+  ['restore',async r=>{if(!confirm('Restore this agreement to the active lists?'))return;try{await api('/api/moas',{action:'restore',id:r.id});await render();notify('Record restored')}catch(e){notify(e.message)}}]
  ];
  for(const [key,fn] of actions)document.querySelectorAll(`[data-${key}]`).forEach(b=>b.onclick=()=>fn(records.find(r=>String(r.id)===b.dataset[key])));
 }
 async function api(path,body){const {data:{session}}=await s.auth.getSession();const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+session.access_token},body:JSON.stringify(body)});const d=await r.json();if(!r.ok)throw Error(d.error);return d}
-async function view(){const v=$('#view');if(page==='Dashboard'){const live=records.filter(r=>!r.archived);v.innerHTML=`<div class="stats">${[['Total partnerships',live.length],['Active',live.filter(r=>r.status==='Active').length],['Inactive',live.filter(r=>r.status==='Inactive').length],['Expiring soon',live.filter(r=>r.expiring).length]].map(([a,b])=>`<div class="card"><small>${a}</small><h1>${b}</h1></div>`).join('')}</div><h2>Upcoming expiration</h2>${table(live.filter(r=>r.expiring).slice(0,10))}`;bindRows();return}
-if(page==='Accounts'){const users=check(await s.from('profiles').select('*').order('name'));v.innerHTML=`<button class="primary" id="add">Create account</button><div class="table-wrap"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Actions</th></tr></thead><tbody>${users.map(u=>`<tr><td>${esc(u.name)}</td><td>${esc(u.email)}</td><td>${roles[u.role]}</td><td>${u.active?'Active':'Deactivated'}</td><td>${u.id!==profile.id&&(superUser()||u.role!=='super_admin')?`<button data-account="${u.id}">Edit</button> <button data-reset="${u.id}">Reset password</button>`:''}</td></tr>`).join('')||'<tr><td colspan="5">No accounts visible.</td></tr>'}</tbody></table></div>`;const form=(u={})=>dialog(u.id?'Edit account':'Create account',`<div class="form-group"><label for="acctName">Name</label><input id="acctName" name="name" required data-required="1" data-validate="name" data-rule="letters" autocomplete="off" value="${esc(u.name||'')}" placeholder="Juan Dela Cruz"><p class="form-hint">Letters only, including space, hyphen, apostrophe and period.</p><p class="field-error" hidden></p></div>${u.id?'':`<div class="form-group"><label for="acctEmail">University Email</label><input id="acctEmail" name="email" type="email" inputmode="email" required data-required="1" data-validate="email" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="you@panpacificu.edu.ph"><p class="field-error" hidden></p></div>${pwField('acctPassword','password',{label:'Temporary password',autocomplete:'new-password',placeholder:'Set a temporary password',rules:true,msgRequired:'Set a temporary password.'})}`}<div class="form-group"><label for="acctRole">Role</label><select id="acctRole" name="role" required data-required="1" data-validate="select">${Object.entries(roles).filter(([k])=>superUser()||k!=='super_admin').map(([k,n])=>`<option value="${k}" ${k===u.role?'selected':''}>${n}</option>`).join('')}</select><p class="field-error" hidden></p></div>${u.id?`<div class="form-group"><label for="acctActive">Status</label><select id="acctActive" name="active" data-validate="select"><option value="true" ${u.active?'selected':''}>Active</option><option value="false" ${!u.active?'selected':''}>Deactivated</option></select><p class="field-error" hidden></p></div>`:''}`,f=>api('/api/accounts',{...Object.fromEntries(f),id:u.id,action:u.id?'edit':'create',active:f.get('active')==='true'}),{label:u.id?'Save changes':'Create account'});$('#add').onclick=()=>form();document.querySelectorAll('[data-account]').forEach(b=>b.onclick=()=>form(users.find(u=>u.id===b.dataset.account)));document.querySelectorAll('[data-reset]').forEach(b=>b.onclick=()=>dialog('Reset password',pwField('newPassword','password',{label:'New temporary password',autocomplete:'new-password',placeholder:'Set a new password',rules:true,msgRequired:'Set a new password.'})+'<p class="form-hint">Minimum 8 characters with at least 1 uppercase letter and 1 special character. Tell the user to change it after signing in.</p>',f=>api('/api/accounts',{action:'password',id:b.dataset.reset,password:f.get('password')}),{label:'Reset password'}));return}
+async function view(){const v=$('#view');
+ if(page==='Dashboard'){
+  const live=records.filter(r=>!r.archived);
+  const perDept=departments.map(d=>{
+   const rows=live.filter(r=>r.dept===d);
+   return {dept:d,total:rows.length,active:rows.filter(r=>r.status==='Active').length,inactive:rows.filter(r=>r.status==='Inactive').length};
+  });
+  v.innerHTML=`<div class="stats">${[
+    ['Total partnerships',live.length],
+    ['Active',live.filter(r=>r.status==='Active').length],
+    ['Inactive',live.filter(r=>r.status==='Inactive').length],
+    ['Local',live.filter(r=>r.category==='Local').length],
+    ['International',live.filter(r=>r.category==='International').length],
+    ['Expiring soon',live.filter(r=>r.expiring).length]
+   ].map(([a,b])=>`<div class="card"><small>${a}</small><h1>${b}</h1></div>`).join('')}</div>
+   <h2>MOAs per department</h2><div class="table-wrap"><table><thead><tr><th>Department</th><th>Total</th><th>Active</th><th>Inactive</th></tr></thead><tbody>${perDept.map(d=>`<tr><td>${esc(d.dept)}</td><td>${d.total}</td><td>${d.active}</td><td>${d.inactive}</td></tr>`).join('')}</tbody></table></div>
+   <h2>Upcoming expiration</h2>${table(live.filter(r=>r.expiring).slice(0,10))}`;
+  bindRows();return;
+ }
+if(page==='Partners'){
+  v.innerHTML=`<div class="filters"><input id="q" placeholder="Search partner" value="${esc(filter.q)}"></div><p id="count"></p><div class="table-wrap"><table><thead><tr><th>Partner</th><th>MOAs</th><th>Departments</th></tr></thead><tbody id="partnerRows"></tbody></table></div>`;
+  const draw=()=>{
+   const q=filter.q.trim().toLowerCase();
+   const rows=partners.filter(p=>!q||p.toLowerCase().includes(q)).map(name=>{
+    const mine=records.filter(r=>r.name===name);
+    return {name,total:mine.length,depts:[...new Set(mine.map(r=>r.dept))].sort().join(', ')||'—'};
+   });
+   $('#count').textContent=rows.length+' partners';
+   $('#partnerRows').innerHTML=rows.map(r=>`<tr><td>${esc(r.name)}</td><td>${r.total}</td><td>${esc(r.depts)}</td></tr>`).join('')||'<tr><td colspan="3">No partners found.</td></tr>';
+  };
+  $('#q').oninput=e=>{filter.q=e.target.value;draw()};
+  draw();return;
+ }
+ if(page==='Notifications'){
+  v.innerHTML=`<div class="actions"><button id="markAllPage">Mark all as read</button></div>${notifications.length?`<div class="notif-page">${notifications.map(notifItem).join('')}</div>`:'<div class="card"><p class="muted">No notifications.</p></div>'}`;
+  $('#markAllPage').onclick=async()=>{await markAllRead();await render()};
+  return;
+ }
+ if(page==='My Account'){
+  v.innerHTML=`<div class="card"><div class="detail-grid">
+   <p><span>Name</span><b>${esc(profile.name)}</b></p>
+   <p><span>Email</span><b>${esc(profile.email)}</b></p>
+   <p><span>Role</span><b>${esc(roles[profile.role])}</b></p>
+   ${profile.dept?`<p><span>Department</span><b>${esc(profile.dept)}</b></p>`:''}
+   <p><span>Status</span><b>${profile.active?'Active':'Deactivated'}</b></p>
+  </div></div>`;
+  return;
+ }
+ if(page==='Accounts'){const users=check(await s.from('profiles').select('*').order('name'));v.innerHTML=`<button class="primary" id="add">Create account</button><div class="table-wrap"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Actions</th></tr></thead><tbody>${users.map(u=>`<tr><td>${esc(u.name)}</td><td>${esc(u.email)}</td><td>${roles[u.role]}</td><td>${u.active?'Active':'Deactivated'}</td><td>${u.id!==profile.id&&(superUser()||u.role!=='super_admin')?`<button data-account="${u.id}">Edit</button> <button data-reset="${u.id}">Reset password</button>`:''}</td></tr>`).join('')||'<tr><td colspan="5">No accounts visible.</td></tr>'}</tbody></table></div>`;const form=(u={})=>dialog(u.id?'Edit account':'Create account',`<div class="form-group"><label for="acctName">Name</label><input id="acctName" name="name" required data-required="1" data-validate="name" data-rule="letters" autocomplete="off" value="${esc(u.name||'')}" placeholder="Juan Dela Cruz"><p class="form-hint">Letters only, including space, hyphen, apostrophe and period.</p><p class="field-error" hidden></p></div>${u.id?'':`<div class="form-group"><label for="acctEmail">University Email</label><input id="acctEmail" name="email" type="email" inputmode="email" required data-required="1" data-validate="email" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="you@panpacificu.edu.ph"><p class="field-error" hidden></p></div>${pwField('acctPassword','password',{label:'Temporary password',autocomplete:'new-password',placeholder:'Set a temporary password',rules:true,msgRequired:'Set a temporary password.'})}`}<div class="form-group"><label for="acctRole">Role</label><select id="acctRole" name="role" required data-required="1" data-validate="select">${Object.entries(roles).filter(([k])=>superUser()||k!=='super_admin').map(([k,n])=>`<option value="${k}" ${k===u.role?'selected':''}>${n}</option>`).join('')}</select><p class="field-error" hidden></p></div><div class="form-group"><label for="acctDept">Department <span class="optional">(required for Dean)</span></label><select id="acctDept" name="dept"><option value="">No department</option>${departments.map(d=>`<option ${d===u.dept?'selected':''}>${esc(d)}</option>`).join('')}</select><p class="form-hint">Used for the Dean's department notifications.</p><p class="field-error" hidden></p></div>${u.id?`<div class="form-group"><label for="acctActive">Status</label><select id="acctActive" name="active" data-validate="select"><option value="true" ${u.active?'selected':''}>Active</option><option value="false" ${!u.active?'selected':''}>Deactivated</option></select><p class="field-error" hidden></p></div>`:''}`,f=>api('/api/accounts',{...Object.fromEntries(f),id:u.id,action:u.id?'edit':'create',active:f.get('active')==='true'}),{label:u.id?'Save changes':'Create account'});$('#add').onclick=()=>form();document.querySelectorAll('[data-account]').forEach(b=>b.onclick=()=>form(users.find(u=>u.id===b.dataset.account)));document.querySelectorAll('[data-reset]').forEach(b=>b.onclick=()=>dialog('Reset password',pwField('newPassword','password',{label:'New temporary password',autocomplete:'new-password',placeholder:'Set a new password',rules:true,msgRequired:'Set a new password.'})+'<p class="form-hint">Minimum 8 characters with at least 1 uppercase letter and 1 special character. Tell the user to change it after signing in.</p>',f=>api('/api/accounts',{action:'password',id:b.dataset.reset,password:f.get('password')}),{label:'Reset password'}));return}
 if(page==='Audit log'){const logs=check(await s.from('audit_logs').select('*').order('created_at',{ascending:false}).limit(200));v.innerHTML=`<div class="table-wrap"><table><thead><tr><th>Time</th><th>Actor ID</th><th>Action</th><th>Module</th><th>Detail</th></tr></thead><tbody>${logs.map(l=>`<tr><td>${esc(l.created_at)}</td><td>${esc(l.actor)}</td><td>${esc(l.action)}</td><td>${esc(l.kind)}</td><td>${esc(l.detail)}</td></tr>`).join('')}</tbody></table></div>`;return}
 if(page==='Settings'){v.innerHTML=`<div class="card"><form id="settings" novalidate><div class="form-group"><label for="days">Expiration warning period (days)</label><input id="days" name="days" type="number" inputmode="numeric" min="1" max="365" value="${days}" required data-required="1" data-rule="digits" data-validate="number"><p class="field-error" hidden></p></div><button class="primary">Save</button></form></div><div class="card"><h2>Departments</h2><p>${departments.map(esc).join(' · ')}</p><form id="dept" novalidate><div class="form-group"><label for="deptName">Add department</label><input id="deptName" name="name" required data-required="1" data-validate="text" data-rule="alnum" placeholder="e.g. College of Engineering"><p class="field-error" hidden></p></div><button>Add</button></form></div>`;attachValidation(v);$('#settings').onsubmit=async e=>{e.preventDefault();if(!checkForm(e.target))return;try{check(await s.from('settings').update({days:Number(new FormData(e.target).get('days'))}).eq('id',1));await render()}catch(e){notify(e.message)}};$('#dept').onsubmit=async e=>{e.preventDefault();if(!checkForm(e.target))return;try{check(await s.from('departments').insert({name:clean(new FormData(e.target).get('name'))}));await render()}catch(e){notify(e.message)}};return}
-v.innerHTML=`<div class="filters"><input id="q" placeholder="Search partner" value="${esc(filter.q)}"><select id="dept"><option value="">All departments</option>${options(departments,filter.dept)}</select><select id="category"><option value="">All categories</option>${options(['Local','International'],filter.category)}</select><select id="status"><option value="">All statuses</option>${options(['Active','Inactive'],filter.status)}</select></div><div class="actions">${edit()&&page==='Partnerships'?'<button class="primary" id="add">Add MOA</button>':''}${page==='Reports'?'<button id="csv">Export CSV</button><button id="print">Print / Save PDF</button>':''}</div><p id="count"></p><div id="rows"></div>`;const refresh=()=>{const rows=visible();$('#count').textContent=rows.length+' records';$('#rows').innerHTML=table(rows);bindRows()};for(const k of ['q','dept','category','status'])$('#'+k).oninput=e=>{filter[k]=e.target.value;refresh()};refresh();if($('#add'))$('#add').onclick=()=>recordForm();if($('#csv'))$('#csv').onclick=async()=>{try{check(await s.rpc('log_report'));const cell=x=>'"'+String(x??'').replace(/^[=+@\-]/,"'$&").replaceAll('"','""')+'"';const csv=[['Partner','Department','Category','Signed','Expires','Status'],...visible().map(r=>[r.name,r.dept,r.category,r.signed,r.expiry||'',r.status])].map(r=>r.map(cell).join(',')).join('\r\n');const url=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));const a=document.createElement('a');a.href=url;a.download='partnership-report.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}catch(e){notify(e.message)}};if($('#print'))$('#print').onclick=async()=>{try{check(await s.rpc('log_report'));window.print()}catch(e){notify(e.message)}}}
+if(!['MOAs','Archive','Reports'].includes(page))return;
+v.innerHTML=`<div class="filters"><input id="q" placeholder="Search MOA title or partner" value="${esc(filter.q)}"><select id="dept"><option value="">All departments</option>${options(departments,filter.dept)}</select><select id="category"><option value="">All categories</option>${options(['Local','International'],filter.category)}</select><select id="status"><option value="">All statuses</option>${options(['Active','Inactive'],filter.status)}</select></div><div class="actions">${edit()&&page==='MOAs'?'<button class="primary" id="add">Add MOA</button>':''}${page==='Reports'?'<button id="csv">Export CSV</button><button id="print">Print / Save PDF</button>':''}</div>${page==='Archive'?'<p class="form-hint">Archived records are kept and can be restored.</p>':''}<p id="count"></p><div id="rows"></div>`;const refresh=()=>{const rows=visible();$('#count').textContent=rows.length+' records';$('#rows').innerHTML=table(rows);bindRows()};for(const k of ['q','dept','category','status'])$('#'+k).oninput=e=>{filter[k]=e.target.value;refresh()};refresh();if($('#add'))$('#add').onclick=()=>recordForm();if($('#csv'))$('#csv').onclick=async()=>{try{check(await s.rpc('log_report'));const cell=x=>'"'+String(x??'').replace(/^[=+@\-]/,"'$&").replaceAll('"','""')+'"';const csv=[['MOA title','Partner','Department','Category','Signed','Expires','Status'],...visible().map(r=>[r.title||'',r.name,r.dept,r.category,r.signed,r.expiry||'',r.status])].map(r=>r.map(cell).join(',')).join('\r\n');const url=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));const a=document.createElement('a');a.href=url;a.download='partnership-report.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}catch(e){notify(e.message)}};if($('#print'))$('#print').onclick=async()=>{try{check(await s.rpc('log_report'));window.print()}catch(e){notify(e.message)}}}
 try{const cfg=await fetch('/api/config').then(r=>r.json()).catch(()=>({}));if(!cfg.url||!cfg.key)throw Error('Missing Supabase environment variables. See README.');s=createClient(cfg.url,cfg.key);await start()}catch(e){fail(e)}

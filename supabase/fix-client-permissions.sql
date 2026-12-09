@@ -23,7 +23,7 @@
 do $$
 declare
   t text;
-  tables text[] := array['profiles','departments','settings','moas','partners','audit_logs','moa_status'];
+  tables text[] := array['profiles','departments','settings','moas','partners','audit_logs','notifications','moa_status'];
 begin
   if to_regclass('public.profiles') is null then
     raise exception using
@@ -39,7 +39,7 @@ begin
       -- Anonymous visitors get nothing (no public registration).
       execute format('revoke all on public.%I from anon', t);
 
-      if t in ('profiles','audit_logs','partners') then
+      if t in ('profiles','audit_logs','partners','notifications') then
         -- Read-only for the browser; writes go through the service-role API.
         execute format('revoke insert, update, delete on public.%I from authenticated', t);
       elsif t = 'moa_status' then
@@ -82,6 +82,22 @@ begin
     revoke all on function public.log_login() from public, anon;
     grant execute on function public.log_login() to authenticated;
   end if;
+  if to_regprocedure('public.sync_notifications()') is not null then
+    revoke all on function public.sync_notifications() from public, anon;
+    grant execute on function public.sync_notifications() to authenticated;
+  end if;
+  if to_regprocedure('public.mark_notifications_read(bigint[])') is not null then
+    revoke all on function public.mark_notifications_read(bigint[]) from public, anon;
+    grant execute on function public.mark_notifications_read(bigint[]) to authenticated;
+  end if;
+  if to_regprocedure('public.log_failed_login(text)') is not null then
+    revoke all on function public.log_failed_login(text) from public;
+    grant execute on function public.log_failed_login(text) to anon, authenticated;
+  end if;
+  if to_regprocedure('public.sync_all_expiration_notifications()') is not null then
+    revoke all on function public.sync_all_expiration_notifications() from public, anon, authenticated;
+    grant execute on function public.sync_all_expiration_notifications() to service_role;
+  end if;
 
 end $$;
 
@@ -100,5 +116,5 @@ select c.relname as object,
 from pg_class c
 join pg_namespace n on n.oid=c.relnamespace
 where n.nspname='public'
-  and c.relname in ('profiles','departments','settings','moas','partners','audit_logs','moa_status')
+  and c.relname in ('profiles','departments','settings','moas','partners','audit_logs','notifications','moa_status')
 order by 1;

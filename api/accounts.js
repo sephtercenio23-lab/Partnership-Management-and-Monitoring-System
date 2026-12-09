@@ -21,15 +21,32 @@ const nameOk=v=>NAME_RE.test(String(v||'').trim())&&String(v||'').trim().length<
 
 function bad(message){const e=Error(message);e.status=400;return e}
 
+/* Notifications are best-effort: the account action itself must not fail if a
+   notification cannot be written. The database triggers cover account
+   creation, deactivation and role changes. */
+async function notifyUsers(s,ids,row){
+  try{
+    const unique=[...new Set((ids||[]).filter(Boolean))];
+    if(!unique.length)return;
+    await s.from('notifications').insert(unique.map(id=>({recipient:id,...row})));
+  }catch(ignore){}
+}
+async function adminRecipients(s,includeAdmins=true){
+  const {data}=await s.from('profiles').select('id,role').eq('active',true);
+  return (data||[]).filter(p=>p.role==='super_admin'||(includeAdmins&&p.role==='admin')).map(p=>p.id);
+}
+
 function validateNewAccount(b){
   const name=clean(b.name), email=String(b.email||'').trim().toLowerCase();
+  const role=String(b.role||''), dept=clean(b.dept);
   if(!name)throw bad('Enter the full name.');
   if(!nameOk(name))throw bad('Name must contain letters only (space, hyphen, apostrophe and period are allowed).');
   if(!email)throw bad('Enter the university email.');
   if(!emailOk(email))throw bad(EMAIL_MSG);
-  if(!ROLES.includes(b.role))throw bad('Choose a valid role.');
+  if(!ROLES.includes(role))throw bad('Choose a valid role.');
+  if(role==='dean'&&!dept)throw bad('Choose the department of the Dean / Department Head.');
   if(!pwOk(String(b.password||'')))throw bad(PW_MSG);
-  return {name,email,role:b.role,password:String(b.password)};
+  return {name,email,role,dept:role==='dean'?dept:null,password:String(b.password)};
 }
 
 export default async function handler(req,res){
@@ -44,28 +61,47 @@ export default async function handler(req,res){
   const allowed=actor.role==='super_admin'?['dean','staff','admin','super_admin']:['dean','staff','admin'];
 
   const b=typeof req.body==='string'?JSON.parse(req.body):(req.body||{});
-  let id=b.id;
+  let id=b.id, target=null;
 
   if(b.action==='create'){
+    if(b.email&&!emailOk(b.email)){
+      await notifyUsers(s,await adminRecipients(s),{
+        kind:'email_rejected',title:'Non-school email rejected',
+        detail:String(b.email).trim().toLowerCase()
+      });
+    }
     const v=validateNewAccount(b);
     if(!allowed.includes(v.role))throw bad('Your role cannot assign that role.');
+    if(v.dept){
+      const dep=await s.from('departments').select('name').eq('name',v.dept).maybeSingle();
+      if(dep.error)throw dep.error;
+      if(!dep.data)throw bad('Choose a valid department.');
+    }
     const r=await s.auth.admin.createUser({email:v.email,password:v.password,email_confirm:true});
     if(r.error)throw r.error;
     id=r.data.user.id;
-    const p=await s.from('profiles').insert({id,name:v.name,email:v.email,role:v.role});
+    const p=await s.from('profiles').insert({id,name:v.name,email:v.email,role:v.role,dept:v.dept});
     if(p.error){await s.auth.admin.deleteUser(id);throw p.error;}
   } else {
-    const {data:target}=await s.from('profiles').select('*').eq('id',id).single();
+    const {data}=await s.from('profiles').select('*').eq('id',id).single();
+    target=data;
     if(!target||!allowed.includes(target.role))return res.status(403).json({error:'Forbidden target'});
     if(id===actor.id)return res.status(403).json({error:'Use another administrator for your own account'});
     if(b.action==='edit'){
       const name=clean(b.name), role=String(b.role||'');
+      const dept=role==='dean'?clean(b.dept):null;
       if(!name)throw bad('Enter the full name.');
       if(!nameOk(name))throw bad('Name must contain letters only (space, hyphen, apostrophe and period are allowed).');
       if(!ROLES.includes(role)||!allowed.includes(role))throw bad('Choose a valid role.');
+      if(role==='dean'&&!dept)throw bad('Choose the department of the Dean / Department Head.');
       /* Only the Super Admin may promote someone to Super Admin. */
       if(role==='super_admin'&&actor.role!=='super_admin')return res.status(403).json({error:'Only the Super Admin can assign the Super Admin role.'});
-      const r=await s.from('profiles').update({name,role,active:b.active===true}).eq('id',id);
+      if(dept){
+        const dep=await s.from('departments').select('name').eq('name',dept).maybeSingle();
+        if(dep.error)throw dep.error;
+        if(!dep.data)throw bad('Choose a valid department.');
+      }
+      const r=await s.from('profiles').update({name,role,dept,active:b.active===true}).eq('id',id);
       if(r.error)throw r.error;
     }
     else if(b.action==='password'){
@@ -77,6 +113,14 @@ export default async function handler(req,res){
   }
   const audit=await s.from('audit_logs').insert({actor:actor.id,kind:'account',action:b.action,detail:String(id)});
   if(audit.error)throw audit.error;
+  if(b.action==='password'){
+    await notifyUsers(s,[id],{kind:'password_changed',title:'Your password was changed',
+      detail:'An administrator reset your password.'});
+    await notifyUsers(s,await adminRecipients(s,false),{
+      kind:'password_changed',title:'Password changed: '+(target?.name||'account'),
+      detail:target?.email||''
+    });
+  }
   return res.json({ok:true});
  }catch(e){return res.status(e.status||400).json({error:e.message||'Request failed'});}
 }

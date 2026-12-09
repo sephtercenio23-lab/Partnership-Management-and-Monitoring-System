@@ -24,6 +24,9 @@ insert into public.departments(name) values
   ('School of Nursing'),('Pharmacy'),('PGS')
 on conflict (name) do nothing;
 
+-- The Dean's department decides which MOA notifications they receive.
+alter table public.profiles add column if not exists dept text references public.departments(name);
+
 create table if not exists public.settings(
   id int primary key check(id=1),
   days int not null check(days between 1 and 365)
@@ -47,6 +50,24 @@ create table if not exists public.moas(
 -- Existing projects created before the expiration date became optional:
 alter table public.moas alter column expiry drop not null;
 alter table public.moas add column if not exists marked_inactive boolean not null default false;
+-- MOA title is typed in while uploading/creating the record. Existing rows
+-- inherit their partner name as a title so the new rule stays valid.
+alter table public.moas add column if not exists title text not null default '';
+alter table public.moas add column if not exists inactive_reason text;
+alter table public.moas add column if not exists inactive_date date;
+update public.moas set title=name where title is null or length(trim(title))=0;
+alter table public.moas alter column title set not null;
+alter table public.moas drop constraint if exists moas_title_check;
+alter table public.moas add constraint moas_title_check check(length(trim(title))>0);
+alter table public.moas drop constraint if exists moas_inactive_reason_check;
+alter table public.moas add constraint moas_inactive_reason_check
+  check(inactive_reason is null or length(trim(inactive_reason))<=500);
+
+-- Records marked Inactive before reason tracking existed stay editable.
+update public.moas
+   set inactive_reason=coalesce(nullif(trim(inactive_reason),''),'Marked inactive before reason tracking was enabled'),
+       inactive_date=coalesce(inactive_date,(now() at time zone 'Asia/Manila')::date)
+ where marked_inactive and (inactive_reason is null or btrim(inactive_reason)='' or inactive_date is null);
 
 -- A partner may hold several MOAs. This table feeds the searchable partner
 -- dropdown in the MOA form (sorted A-Z in the UI).
@@ -74,6 +95,34 @@ create table if not exists public.audit_logs(
   created_at timestamptz default now()
 );
 
+-- Notifications are created by the database/server, never by the browser.
+-- dedupe_key prevents repeated expiration alerts for the same MOA and date.
+create table if not exists public.notifications(
+  id bigint generated always as identity primary key,
+  recipient uuid not null references auth.users(id) on delete cascade,
+  kind text not null,
+  title text not null,
+  detail text,
+  moa_id bigint references public.moas(id) on delete cascade,
+  dedupe_key text,
+  read_at timestamptz,
+  emailed_at timestamptz,
+  created_at timestamptz not null default now()
+);
+create unique index if not exists notifications_recipient_dedupe_idx
+  on public.notifications(recipient,dedupe_key);
+create index if not exists notifications_recipient_idx
+  on public.notifications(recipient,created_at desc);
+
+-- Failed sign-in attempts feed the Admin/Super Admin security notification.
+create table if not exists public.login_attempts(
+  id bigint generated always as identity primary key,
+  email text not null,
+  created_at timestamptz not null default now()
+);
+create index if not exists login_attempts_email_idx
+  on public.login_attempts(email,created_at desc);
+
 -- 2. Helper functions --------------------------------------------------------
 create or replace function public.my_role() returns text
 language sql stable security definer set search_path='' as $$
@@ -84,6 +133,10 @@ create or replace function public.moa_before() returns trigger
 language plpgsql set search_path='' as $$
 begin
   new.name:=trim(both ' ' from new.name);
+  new.title:=trim(both ' ' from new.title);
+  if new.title is null or length(new.title)=0 then
+    raise exception 'MOA title is required';
+  end if;
   if new.signed>(now() at time zone 'Asia/Manila')::date then
     raise exception 'Signing date cannot be in the future';
   end if;
@@ -91,10 +144,18 @@ begin
   if new.expiry is not null and new.expiry<new.signed then
     raise exception 'Expiration date cannot be earlier than the date signed';
   end if;
-  if TG_OP='UPDATE' then
-    if old.archived and not new.archived then
-      raise exception 'Archived records cannot be restored';
+  if new.marked_inactive then
+    if new.inactive_reason is null or length(trim(new.inactive_reason))=0 then
+      raise exception 'A reason is required when marking an MOA inactive';
     end if;
+    if new.inactive_date is null then
+      raise exception 'A date is required when marking an MOA inactive';
+    end if;
+  else
+    new.inactive_reason:=null;
+    new.inactive_date:=null;
+  end if;
+  if TG_OP='UPDATE' then
     new.history:=old.history;
     if old.signed<>new.signed or old.expiry is distinct from new.expiry then
       new.history:=old.history||jsonb_build_array(jsonb_build_object(
@@ -121,7 +182,10 @@ begin
   if TG_TABLE_NAME='moas' then
     det := to_jsonb(new)->>'id';
     if TG_OP='UPDATE' then
-      if coalesce((to_jsonb(new)->>'archived')::boolean,false)
+      if coalesce((to_jsonb(old)->>'archived')::boolean,false)
+         and not coalesce((to_jsonb(new)->>'archived')::boolean,false) then
+        act := 'Restore';
+      elsif coalesce((to_jsonb(new)->>'archived')::boolean,false)
          and not coalesce((to_jsonb(old)->>'archived')::boolean,false) then
         act := 'Archive';
       elsif coalesce((to_jsonb(new)->>'marked_inactive')::boolean,false)
@@ -160,6 +224,191 @@ begin
   values(auth.uid(),'Signed in','auth',coalesce((select email from public.profiles where id=auth.uid()),''));
 end $$;
 
+-- ============================================================================
+-- Notifications ---------------------------------------------------------------
+-- Every helper is SECURITY DEFINER and only the service role / triggers may
+-- call the fan-out functions; the browser can only sync and mark its own rows.
+-- ============================================================================
+create or replace function public.notify_user(
+  p_recipient uuid, p_kind text, p_title text, p_detail text,
+  p_moa_id bigint default null, p_dedupe text default null
+) returns void
+language plpgsql security definer set search_path='' as $$
+begin
+  if p_recipient is null then return; end if;
+  insert into public.notifications(recipient,kind,title,detail,moa_id,dedupe_key)
+  values(p_recipient,p_kind,p_title,p_detail,p_moa_id,p_dedupe)
+  on conflict (recipient,dedupe_key) do nothing;
+end $$;
+
+create or replace function public.notify_role(
+  p_roles text[], p_kind text, p_title text, p_detail text,
+  p_moa_id bigint default null, p_dedupe text default null
+) returns void
+language plpgsql security definer set search_path='' as $$
+begin
+  insert into public.notifications(recipient,kind,title,detail,moa_id,dedupe_key)
+  select p.id,p_kind,p_title,p_detail,p_moa_id,p_dedupe
+  from public.profiles p
+  where p.active and (p.role='super_admin' or p.role=any(p_roles))
+  on conflict (recipient,dedupe_key) do nothing;
+end $$;
+
+-- Expiration alerts for one account. Called by the signed-in client and by the
+-- daily email job. dedupe includes the expiration date so a renewed MOA can
+-- alert again.
+create or replace function public.sync_expiration_for(p_user uuid) returns void
+language plpgsql security definer set search_path='' as $$
+declare
+  prof record;
+  m record;
+  d int;
+  today date := (now() at time zone 'Asia/Manila')::date;
+begin
+  select * into prof from public.profiles where id=p_user and active;
+  if prof.id is null or prof.role not in ('dean','staff','super_admin') then return; end if;
+  select days into d from public.settings where id=1;
+  d:=coalesce(d,30);
+  for m in
+    select * from public.moas x
+    where not x.archived
+      and (prof.role in ('staff','super_admin') or (prof.role='dean' and x.dept=prof.dept))
+      and (
+        (x.expiry is not null and x.expiry<today)
+        or (x.expiry is not null and not x.marked_inactive
+            and x.expiry between today and today+d)
+      )
+  loop
+    if m.expiry<today then
+      perform public.notify_user(p_user,'moa_expired','MOA expired: '||m.title,
+        'Partner '||m.name||' is now Inactive. Expired on '||m.expiry||'.',
+        m.id,'moa_expired:'||m.id||':'||m.expiry);
+    else
+      perform public.notify_user(p_user,'moa_expiring','MOA expiring soon: '||m.title,
+        'Partner '||m.name||' · expires on '||m.expiry||'.',
+        m.id,'moa_expiring:'||m.id||':'||m.expiry);
+    end if;
+  end loop;
+end $$;
+
+create or replace function public.sync_notifications() returns void
+language plpgsql security definer set search_path='' as $$
+begin
+  if auth.uid() is null then raise exception 'Sign in required'; end if;
+  perform public.sync_expiration_for(auth.uid());
+end $$;
+
+create or replace function public.sync_all_expiration_notifications() returns void
+language plpgsql security definer set search_path='' as $$
+declare u record;
+begin
+  for u in select id from public.profiles
+           where active and role in ('dean','staff','super_admin') loop
+    perform public.sync_expiration_for(u.id);
+  end loop;
+end $$;
+
+create or replace function public.mark_notifications_read(p_ids bigint[] default null) returns void
+language plpgsql security definer set search_path='' as $$
+begin
+  if auth.uid() is null then raise exception 'Sign in required'; end if;
+  update public.notifications
+     set read_at=coalesce(read_at,now())
+   where recipient=auth.uid()
+     and (p_ids is null or id=any(p_ids));
+end $$;
+
+-- Called by the sign-in page after a failed password attempt. Three failures
+-- within 15 minutes notify Admin and Super Admin once per hour.
+create or replace function public.log_failed_login(p_email text) returns void
+language plpgsql security definer set search_path='' as $$
+declare
+  e text := lower(trim(coalesce(p_email,'')));
+  attempts int;
+begin
+  if e='' or length(e)>320 then return; end if;
+  insert into public.login_attempts(email) values(e);
+  delete from public.login_attempts where created_at<now()-interval '1 day';
+  select count(*) into attempts from public.login_attempts
+   where email=e and created_at>now()-interval '15 minutes';
+  if attempts>=3 then
+    perform public.notify_role(array['admin'],'failed_logins',
+      'Repeated failed logins',e||' has '||attempts||
+      ' failed sign-in attempts in the last 15 minutes.',null,
+      'failed_login:'||e||':'||to_char(now() at time zone 'Asia/Manila','YYYYMMDDHH24'));
+  end if;
+end $$;
+
+create or replace function public.profile_notify() returns trigger
+language plpgsql security definer set search_path='' as $$
+begin
+  if TG_OP='INSERT' then
+    perform public.notify_role(array['admin'],'account_created',
+      'Account created: '||new.name,new.email||' · '||new.role,null,
+      'account_created:'||new.id);
+    return new;
+  end if;
+  if TG_OP='UPDATE' then
+    if old.active and not new.active then
+      perform public.notify_role(array['admin'],'account_deactivated',
+        'Account deactivated: '||new.name,new.email,null,
+        'account_deactivated:'||new.id||':'||extract(epoch from now())::bigint);
+    end if;
+    if old.role is distinct from new.role then
+      perform public.notify_user(new.id,'role_changed','Your role was changed',
+        'Your role is now '||new.role||'.',null,'role_changed_self:'||new.id||':'||
+        extract(epoch from now())::bigint);
+      perform public.notify_role(array[]::text[],'role_changed',
+        'Role changed: '||new.name,new.email||' is now '||new.role||'.',null,
+        'role_changed:'||new.id||':'||extract(epoch from now())::bigint);
+    end if;
+    return new;
+  end if;
+  return new;
+end $$;
+
+create or replace function public.moa_notify() returns trigger
+language plpgsql security definer set search_path='' as $$
+begin
+  if TG_OP='INSERT' then
+    insert into public.notifications(recipient,kind,title,detail,moa_id,dedupe_key)
+    select p.id,'moa_added','New MOA for '||new.dept,
+           new.title||' — '||new.name,new.id,'moa_added:'||new.id
+    from public.profiles p
+    where p.active and (p.role='super_admin' or (p.role='dean' and p.dept=new.dept))
+    on conflict (recipient,dedupe_key) do nothing;
+    if not new.archived and not new.marked_inactive
+       and (new.expiry is null or new.expiry>=(now() at time zone 'Asia/Manila')::date)
+       and exists(select 1 from public.moas m
+                  where m.name=new.name and m.id<>new.id
+                    and (m.marked_inactive
+                         or (m.expiry is not null
+                             and m.expiry<(now() at time zone 'Asia/Manila')::date))) then
+      perform public.notify_role(array['staff'],'partner_reactivated',
+        'Partner active again: '||new.name,
+        'A new MOA ('||new.title||') made the partner Active again.',
+        new.id,'partner_reactivated:'||new.id);
+    end if;
+    return new;
+  end if;
+  if TG_OP='UPDATE' then
+    if new.archived and not old.archived then
+      perform public.notify_role(array[]::text[],'moa_archived',
+        'MOA archived: '||new.title,new.name||' ('||new.dept||')',
+        new.id,'moa_archived:'||new.id);
+    end if;
+    if new.marked_inactive and not old.marked_inactive then
+      perform public.notify_role(array[]::text[],'moa_inactive',
+        'MOA marked Inactive: '||new.title,
+        'Reason: '||coalesce(new.inactive_reason,'—')||
+        ' · Date: '||coalesce(new.inactive_date::text,'—'),
+        new.id,'moa_inactive:'||new.id);
+    end if;
+    return new;
+  end if;
+  return new;
+end $$;
+
 -- 3. Row level security ------------------------------------------------------
 alter table public.profiles    enable row level security;
 alter table public.departments enable row level security;
@@ -167,6 +416,8 @@ alter table public.settings    enable row level security;
 alter table public.moas        enable row level security;
 alter table public.audit_logs  enable row level security;
 alter table public.partners    enable row level security;
+alter table public.notifications enable row level security;
+alter table public.login_attempts enable row level security;
 
 drop policy if exists profile_read on public.profiles;
 create policy profile_read on public.profiles for select to authenticated
@@ -203,7 +454,8 @@ create policy moa_read on public.moas for select to authenticated
 
 drop policy if exists moa_add on public.moas;
 create policy moa_add on public.moas for insert to authenticated
-  with check (public.my_role() in ('staff','super_admin') and not archived and history='[]');
+  with check (public.my_role() in ('staff','super_admin') and not archived
+              and history='[]' and length(trim(title))>0);
 
 drop policy if exists moa_edit on public.moas;
 create policy moa_edit on public.moas for update to authenticated
@@ -213,6 +465,12 @@ create policy moa_edit on public.moas for update to authenticated
 drop policy if exists log_read on public.audit_logs;
 create policy log_read on public.audit_logs for select to authenticated
   using (public.my_role()='super_admin' or (public.my_role()='admin' and kind='account'));
+
+-- Notifications are readable and markable only by their recipient. Inserts are
+-- done by SECURITY DEFINER triggers/functions and the server-side API.
+drop policy if exists notif_read on public.notifications;
+create policy notif_read on public.notifications for select to authenticated
+  using (recipient=auth.uid());
 
 -- audit_logs is append-only: no UPDATE/DELETE grants and no policies for them.
 -- The Admin can never create, edit, deactivate or assign a Super Admin; the
@@ -242,6 +500,15 @@ create trigger settings_audit after update on public.settings
 drop trigger if exists dept_audit on public.departments;
 create trigger dept_audit after insert on public.departments
   for each row execute function public.audit_change();
+
+-- Notification fan-out for MOA and account events.
+drop trigger if exists moa_notify on public.moas;
+create trigger moa_notify after insert or update on public.moas
+  for each row execute function public.moa_notify();
+
+drop trigger if exists profile_notify on public.profiles;
+create trigger profile_notify after insert or update on public.profiles
+  for each row execute function public.profile_notify();
 
 -- 5. Storage (private bucket for signed MOA PDFs) -----------------------------
 insert into storage.buckets(id,name,public,file_size_limit,allowed_mime_types)
@@ -279,15 +546,21 @@ revoke all on public.profiles, public.audit_logs from anon, authenticated;
 revoke all on public.moas, public.departments, public.settings, public.partners from anon;
 revoke insert, update, delete on public.profiles, public.audit_logs from anon, authenticated;
 revoke delete on public.moas, public.departments, public.settings, public.partners from anon, authenticated;
+revoke all on public.notifications, public.login_attempts from anon, authenticated;
 
 grant usage on schema public to authenticated;
 grant select on public.profiles, public.departments, public.settings,
-                public.moas, public.audit_logs, public.partners to authenticated;
+                public.moas, public.audit_logs, public.partners,
+                public.notifications to authenticated;
 grant select on public.moa_status to authenticated;
 grant insert, update on public.moas to authenticated;
 grant insert on public.departments, public.partners to authenticated;
 grant update on public.settings to authenticated;
 grant usage, select on all sequences in schema public to authenticated;
+
+-- Server-side notification work uses the service role.
+grant select, insert, update on public.notifications to service_role;
+grant usage, select on all sequences in schema public to service_role;
 
 revoke all on function public.my_role() from public, anon;
 revoke all on function public.log_report() from public, anon;
@@ -295,6 +568,20 @@ revoke all on function public.log_login() from public, anon;
 grant execute on function public.my_role() to authenticated;
 grant execute on function public.log_report() to authenticated;
 grant execute on function public.log_login() to authenticated;
+
+revoke all on function public.notify_user(uuid,text,text,text,bigint,text) from public, anon, authenticated;
+revoke all on function public.notify_role(text[],text,text,text,bigint,text) from public, anon, authenticated;
+revoke all on function public.sync_expiration_for(uuid) from public, anon, authenticated;
+revoke all on function public.sync_all_expiration_notifications() from public, anon, authenticated;
+grant execute on function public.sync_all_expiration_notifications() to service_role;
+
+revoke all on function public.sync_notifications() from public, anon;
+revoke all on function public.mark_notifications_read(bigint[]) from public, anon;
+grant execute on function public.sync_notifications() to authenticated;
+grant execute on function public.mark_notifications_read(bigint[]) to authenticated;
+
+revoke all on function public.log_failed_login(text) from public;
+grant execute on function public.log_failed_login(text) to anon, authenticated;
 
 -- Tables created later in this schema inherit read access for signed-in users.
 alter default privileges in schema public grant select on tables to authenticated;
@@ -312,5 +599,5 @@ select c.relname as object,
 from pg_class c
 join pg_namespace n on n.oid=c.relnamespace
 where n.nspname='public'
-  and c.relname in ('profiles','departments','settings','moas','partners','audit_logs','moa_status')
+  and c.relname in ('profiles','departments','settings','moas','partners','audit_logs','notifications','login_attempts','moa_status')
 order by 1;

@@ -17,8 +17,10 @@ const todayPH=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Manila',year:'
 const isDate=v=>DATE_RE.test(v)&&!Number.isNaN(Date.parse(v+'T00:00:00Z'));
 
 function validateMoa(b){
-  const name=clean(b.name), dept=clean(b.dept), category=clean(b.category);
+  const title=clean(b.title), name=clean(b.name), dept=clean(b.dept), category=clean(b.category);
   const signed=String(b.signed||'').trim(), expiry=String(b.expiry||'').trim();
+  if(!title)throw bad('Enter the MOA title.');
+  if(title.length>200)throw bad('MOA title is too long.');
   if(!name)throw bad('Choose or type a partner name.');
   if(name.length>160)throw bad('Partner name is too long.');
   if(!NAME_RE.test(name))throw bad('Partner name contains unsupported characters.');
@@ -29,7 +31,9 @@ function validateMoa(b){
   if(expiry&&!isDate(expiry))throw bad('Choose a valid expiration date.');
   if(expiry&&expiry<signed)throw bad('Expiration date cannot be earlier than the date signed.');
   if(b.file_path!=null&&!/^[A-Za-z0-9._-]+\.pdf$/i.test(String(b.file_path)))throw bad('The attachment must be a PDF.');
-  return {name,dept,category,signed,expiry:expiry||null,file_path:b.file_path??null};
+  const row={title,name,dept,category,signed,expiry:expiry||null};
+  if(b.file_path!=null)row.file_path=b.file_path;
+  return row;
 }
 
 export default async function handler(req,res){
@@ -42,9 +46,18 @@ export default async function handler(req,res){
   /* Only the Authorized Staff and the Super Admin may add or update records. */
   if(!actor?.active||!['staff','super_admin'].includes(actor.role))return res.status(403).json({error:'Forbidden'});
   const b=typeof req.body==='string'?JSON.parse(req.body):(req.body||{});
-  const action=b.action==='update'?'update':'create';
-  const row=validateMoa(b);
+  const action=['update','restore'].includes(b.action)?b.action:'create';
   let id=b.id;
+  if(action==='restore'){
+    const {data:existing}=await s.from('moas').select('id,archived').eq('id',id).single();
+    if(!existing)return res.status(404).json({error:'Record not found'});
+    if(!existing.archived)return res.status(400).json({error:'That record is not archived.'});
+    const up=await s.from('moas').update({archived:false}).eq('id',id);
+    if(up.error)throw up.error;
+    await s.from('audit_logs').insert({actor:actor.id,kind:'moa',action:'Restore',detail:String(id)});
+    return res.json({ok:true,id});
+  }
+  const row=validateMoa(b);
   if(action==='update'){
     const {data:existing}=await s.from('moas').select('*').eq('id',id).single();
     if(!existing)return res.status(404).json({error:'Record not found'});
