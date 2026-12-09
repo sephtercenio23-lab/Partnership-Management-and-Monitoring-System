@@ -309,7 +309,7 @@ function forgotDialog(email=''){
  };
 }
 
-async function signOut(){try{await s.auth.signOut()}catch(e){}records=[];notifications=[];unread=0;profile=null;me=null;document.body.classList.remove('open','sidebar-collapsed');login()}
+async function signOut(){try{await s.auth.signOut()}catch(e){}records=[];notifications=[];unread=0;notifUnavailable=false;profile=null;me=null;document.body.classList.remove('open','sidebar-collapsed');login()}
 
 async function start(){try{const {data:{session}}=await s.auth.getSession();if(!session){login();return}me=session.user;profile=check(await s.from('profiles').select('*').eq('id',session.user.id).single());if(!profile.active){await s.auth.signOut();login();throw Error('Account deactivated')}page=profile.role==='admin'?'Accounts':'Dashboard';await render()}catch(e){fail(e)}}
 async function load(){
@@ -384,20 +384,55 @@ function paintBell(){
  const list=$('#notifList');
  if(list)list.innerHTML=notifications.slice(0,8).map(notifItem).join('')||'<p class="notif-empty">No notifications.</p>';
 }
+/* Notifications need the `notifications` table + `sync_notifications()` RPC
+   in Supabase. If the deployed project is missing them PostgREST answers 404
+   (PGRST202/PGRST205). Cache that failure for the session so navigating the
+   sidebar does not spam the console with the same 404 on every render, and
+   log one actionable warning instead. The real fix is running
+   supabase/fix-notifications-404.sql in Supabase -> SQL Editor. */
+let notifUnavailable=false;
+const isMissingDbObject=e=>{
+  const code=String(e?.code||''), msg=String(e?.message||e||'');
+  return code==='PGRST202'||code==='PGRST205'||code==='42P01'||code==='404'
+    ||/could not find (the )?(table|function)|does not exist|404/i.test(msg);
+};
+const NOTIF_FIX_HINT='Notifications are unavailable because the Supabase project is missing the notifications table / sync_notifications() function. Fix: Supabase -> SQL Editor -> run supabase/fix-notifications-404.sql -> reload the page.';
 async function loadNotifications(){
+ if(notifUnavailable){notifications=[];unread=0;return}
  try{
-  await s.rpc('sync_notifications');
-  notifications=check(await s.from('notifications').select('*').order('created_at',{ascending:false}).limit(50))||[];
+  const sync=await s.rpc('sync_notifications');
+  if(sync.error)throw sync.error;
+  const res=await s.from('notifications').select('*').order('created_at',{ascending:false}).limit(50);
+  if(res.error)throw res.error;
+  notifications=res.data||[];
   unread=notifications.filter(n=>!n.read_at).length;
- }catch(e){notifications=[];unread=0}
+ }catch(e){
+  notifications=[];unread=0;
+  if(isMissingDbObject(e)){
+    notifUnavailable=true;
+    console.warn('[PU] '+NOTIF_FIX_HINT);
+  }else{
+    console.warn('[PU] Could not load notifications:',e?.message||e);
+  }
+ }
 }
 async function markAllRead(){
+ if(notifUnavailable){notify('Notifications are unavailable. Run supabase/fix-notifications-404.sql in Supabase, then reload.');return}
  try{
-  await s.rpc('mark_notifications_read',{p_ids:null});
+  const res=await s.rpc('mark_notifications_read',{p_ids:null});
+  if(res.error)throw res.error;
   const stamp=new Date().toISOString();
   notifications=notifications.map(n=>n.read_at?n:{...n,read_at:stamp});
   unread=0;
- }catch(e){notify(e.message)}
+ }catch(e){
+  if(isMissingDbObject(e)){
+    notifUnavailable=true;
+    console.warn('[PU] '+NOTIF_FIX_HINT);
+    notify('Notifications are unavailable. Run supabase/fix-notifications-404.sql in Supabase, then reload.');
+  }else{
+    notify(e.message||'Could not mark notifications as read.');
+  }
+ }
 }
 document.addEventListener('click',e=>{
  const p=$('#notifPanel');
