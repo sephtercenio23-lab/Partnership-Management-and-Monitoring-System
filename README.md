@@ -1,6 +1,6 @@
 # Panpacific University Partnership Management and Monitoring System
 
-Vercel + Supabase full-stack starter. Static responsive HTML/CSS/JS, Supabase Auth/Postgres/private Storage and Vercel account administration API. No local mock data in production. Status and alerts are calculated at query time in Philippine time, so no cron is necessary for this implementation; it does not send email notifications. PDF reports use browser Print / Save PDF.
+Vercel + Supabase full-stack starter. Static responsive HTML/CSS/JS, Supabase Auth/Postgres/private Storage and Vercel account administration API. No local mock data in production. Status and alerts are calculated at query time in Philippine time. Expiration alerts appear under the bell / Notifications page and are emailed to school addresses by the daily Vercel Cron job. PDF reports use browser Print / Save PDF.
 
 ## 1. Supabase setup
 1. Create a NEW Supabase project at https://supabase.com/dashboard. Do not reuse the scholarship database.
@@ -16,7 +16,22 @@ Vercel + Supabase full-stack starter. Static responsive HTML/CSS/JS, Supabase Au
 Extract this ZIP. Upload the contents (not the outer directory) to a new private repository. Ensure `.gitignore` and `.env.example` are included. Do not upload actual credentials or MOA PDFs. Do not overwrite the scholarship repository.
 
 ## 3. Vercel
-Import the new GitHub repository at https://vercel.com/new. Set framework to Other, root to repository root, no build command, output directory `public`, install command `npm install`. The included vercel.json specifies the static output. Add `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY` as environment variables (production only, or use separate test project for previews). Deploy. Set Supabase Authentication Site URL to your actual Vercel URL. Sign in with the first Super Admin and create test accounts for each role. The client loads the pinned Supabase SDK from esm.sh; internet access is required.
+Import the new GitHub repository at https://vercel.com/new. Set framework to Other, root to repository root, no build command, output directory `public`, install command `npm install`. The included vercel.json specifies the static output and the daily cron. Add `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY` as environment variables (production only, or use separate test project for previews). For expiration emails also add `CRON_SECRET`, `RESEND_API_KEY` and `RESEND_FROM` (a sender on a domain verified in Resend). Deploy. Set Supabase Authentication Site URL to your actual Vercel URL. Sign in with the first Super Admin and create test accounts for each role. The client loads the pinned Supabase SDK from esm.sh; internet access is required.
+
+## 3b. One account per role
+With the server-only credentials in your environment, run:
+
+```bash
+SUPABASE_URL=https://YOUR-PROJECT.supabase.co \
+SUPABASE_SECRET_KEY=YOUR_SERVER_ONLY_KEY \
+npm run seed:accounts
+```
+
+`scripts/seed-accounts.mjs` creates (or repairs) `dean@panpacificu.edu.ph`,
+`staff@panpacificu.edu.ph`, `admin@panpacificu.edu.ph` and
+`superadmin@panpacificu.edu.ph`, assigns the Dean to the first department, and
+prints the password for each account. Re-running it is safe; it resets those
+test passwords so the printed credentials always work.
 
 ## 4. Branding
 The official Panpacific University logo is installed. Files in `public/`:
@@ -61,7 +76,8 @@ copy credentials from that repository — only its styling.
 | Password: 8+ characters, 1 uppercase, 1 special character, with a live checklist | account creation, password reset (`api/accounts.js` re-checks) |
 | Sign-in shows only "Invalid email or password." | client |
 | Numbers-only fields (`inputmode="numeric"`, non-digits stripped on type/paste), letters-only names (space, hyphen, apostrophe, period), alphanumeric names and addresses | client (inline red error + red border, submit disabled) and `api/moas.js` / `api/accounts.js` |
-| MOA: partner, department, category, date signed required; expiration optional and never before the date signed; dates are `date` only | MOA form → `api/moas.js` → `moas_before()` trigger |
+| MOA: title, partner, department, category, date signed required; expiration optional and never before the date signed; dates are `date` only | MOA form → `api/moas.js` → `moas_before()` trigger |
+| Marking an MOA Inactive by hand requires a reason and a date | MOA dialog → `moa_before()` trigger |
 | Status is never an input; it is computed from the Asia/Manila date when records are read (Active → Inactive after expiration; no expiration stays Active until marked Inactive) | `moa_status` view |
 | Text is trimmed and stripped of control characters / angle brackets before saving | client `clean()` + both API endpoints |
 
@@ -100,10 +116,15 @@ the state.
 The page itself now explains these database errors on screen instead of showing a blank page, so you can always tell what is missing. See `supabase/README.md` for details.
 
 **Upgrading an existing project:** re-run `supabase/schema.sql` (idempotent). It
-makes the expiration date optional, adds `moas.marked_inactive`, creates the
-`partners` table (seeded from the partner names already on MOA records), adds
-`log_login()` for login audit entries, and rebuilds the `moa_status` view so a
-record with no expiration date stays Active until it is marked Inactive.
+makes the expiration date optional, adds `moas.marked_inactive`, `moas.title`,
+`moas.inactive_reason`, `moas.inactive_date`, `profiles.dept`, the `partners`,
+`notifications` and `login_attempts` tables, creates the `partners` seed from
+the partner names already on MOA records, adds the notification triggers and
+RPC helpers (`log_login()`, `sync_notifications()`, `mark_notifications_read()`,
+`log_failed_login()`), and rebuilds the `moa_status` view so a record with no
+expiration date stays Active until it is marked Inactive.
 
 ## 7. Test before using real data
-Run `npm run check` for JavaScript syntax. Verify login, account deactivation, access restrictions using direct REST calls, all roles, file upload/download, renewal history, report export, archiving, date boundaries (expiry today remains active), a record with no expiration date (stays Active until marked Inactive), the forgot-password dialog on 360 / 390 / 768 / 820 / 1024 / 1440 px widths, and that no page scrolls horizontally at 360 / 768 / 1024 / 1440 px. The partner dropdown reads `partners`; if that table is missing the form still lists the names already stored on MOA records. Review RLS and serverless account endpoint with your adviser. JavaScript syntax was checked during packaging; database execution, Vercel deployment and browser integration were not tested here. Account management changes name/role/status and resets password; email changes are not implemented. Departments can be added, not renamed/deleted. Account actions and audit writes are separate requests; production requires transactional/reconciliation controls, rate limiting and operational monitoring. Report logging covers CSV and print actions, not merely opening the report page. Storage can retain orphaned uploads if a record save fails. No automatic notifications or separate scheduled task are included. The project is a functional implementation starter, not a security-certified production system. Back up data and obtain university approval before storing confidential agreements.
+Run `npm run check` for JavaScript syntax. Verify login, account deactivation, access restrictions using direct REST calls, all roles, file upload/download, renewal history, report export, archiving, date boundaries (expiry today remains active), a record with no expiration date (stays Active until marked Inactive), the forgot-password dialog on 360 / 390 / 768 / 820 / 1024 / 1440 px widths, and that no page scrolls horizontally at 360 / 768 / 1024 / 1440 px. The partner dropdown reads `partners`; if that table is missing the form still lists the names already stored on MOA records. Review RLS and serverless account endpoint with your adviser. JavaScript syntax was checked during packaging; database execution, Vercel deployment and browser integration were not tested here. Account management changes name/role/status and resets password; email changes are not implemented. Departments can be added, not renamed/deleted. Account actions and audit writes are separate requests; production requires transactional/reconciliation controls, rate limiting and operational monitoring. Report logging covers CSV and print actions, not merely opening the report page. Storage can retain orphaned uploads if a record save fails. Expiration notifications are generated by database triggers/RPC and emailed by
+`api/cron.js` through Resend; without the Resend environment variables the bell
+still works but no email is sent. The project is a functional implementation starter, not a security-certified production system. Back up data and obtain university approval before storing confidential agreements.
