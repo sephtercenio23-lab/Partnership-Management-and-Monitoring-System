@@ -589,8 +589,25 @@ grant insert on public.departments, public.partners to authenticated;
 grant update on public.settings to authenticated;
 grant usage, select on all sequences in schema public to authenticated;
 
--- Server-side notification work uses the service role.
-grant select, insert, update on public.notifications to service_role;
+-- The service role (Vercel API functions, `api/*.js`) is the ONLY writer for
+-- profiles and audit_logs: the browser is granted SELECT only, and the
+-- account/MOA endpoints authenticate with SUPABASE_SECRET_KEY.
+--
+-- These grants are mandatory, not cosmetic. RLS does not apply to service_role,
+-- but ordinary SQL privileges still do: without them every service-role write
+-- fails with `42501 permission denied for table ...`, which is what broke
+-- "Create account" (it inserts into profiles and audit_logs, and updates
+-- profiles on edit/password reset). Grants are additive, so this also repairs a
+-- project that ran an older schema and never had them.
+grant usage on schema public to service_role;
+grant select, insert, update, delete on public.profiles to service_role;
+grant select, insert, update, delete on public.audit_logs to service_role;
+grant select, insert, update, delete on public.moas to service_role;
+grant select, insert, update, delete on public.partners to service_role;
+grant select, insert, update, delete on public.departments to service_role;
+grant select, insert, update, delete on public.settings to service_role;
+grant select, insert, update, delete on public.notifications to service_role;
+grant select, insert, update, delete on public.login_attempts to service_role;
 grant usage, select on all sequences in schema public to service_role;
 
 revoke all on function public.my_role() from public, anon;
@@ -605,6 +622,8 @@ revoke all on function public.notify_role(text[],text,text,text,bigint,text) fro
 revoke all on function public.sync_expiration_for(uuid) from public, anon, authenticated;
 revoke all on function public.sync_all_expiration_notifications() from public, anon, authenticated;
 grant execute on function public.sync_all_expiration_notifications() to service_role;
+grant execute on function public.sync_notifications() to service_role;
+grant execute on function public.mark_notifications_read(bigint[]) to service_role;
 
 revoke all on function public.sync_notifications() from public, anon;
 revoke all on function public.mark_notifications_read(bigint[]) from public, anon;

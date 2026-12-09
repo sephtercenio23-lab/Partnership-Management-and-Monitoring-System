@@ -20,19 +20,33 @@ Everything in this folder is **SQL**. It is pasted into
 
 ## Error: `permission denied for table profiles` (42501)
 
-The site shows only the words *permission denied for table profiles*, or the
-browser console shows a **403** on `/rest/v1/profiles`.
+Two different situations produce this exact text:
 
-Reason: RLS policies choose **which rows** a user may see; they do **not** grant
-SQL privileges on the table itself. The `authenticated` role therefore needs
-`GRANT`s, otherwise PostgREST rejects the request before RLS is evaluated.
+**A. In the browser** — the site shows only the words *permission denied for
+table profiles*, or the console shows a **403** on `/rest/v1/profiles`.
+RLS policies choose **which rows** a user may see; they do **not** grant SQL
+privileges on the table itself, so the `authenticated` role needs `GRANT`s.
 
-Fix (takes 10 seconds): SQL Editor → paste all of `fix-client-permissions.sql`
-→ **Run** → reload the site. `schema.sql` already contains the same grants, so
-running `schema.sql` again works too.
+**B. In the Create account dialog** — the red banner reads
+`permission denied for table profiles` and the console shows
+`POST /api/accounts → 400`. `POST /api/accounts` runs server-side with
+`SUPABASE_SECRET_KEY`, which maps to Supabase's `service_role`.
+`service_role` bypasses RLS but **not** ordinary SQL privileges, and an older
+schema never granted it `INSERT` on `profiles` / `audit_logs`. The API therefore
+fails before it can create anything — nothing is wrong with the form or the code.
+
+Fix for both (takes 10 seconds): SQL Editor → paste all of
+`fix-client-permissions.sql` → **Run** → reload the site. `schema.sql` already
+contains the same grants, so running `schema.sql` again works too.
 
 Afterwards the last query in either file prints a table where **every row shows
-`can_select = true`** — that is your confirmation.
+`can_select = true`**, and `api_can_insert` / `api_can_update` are `true` for the
+tables the API writes (`profiles`, `audit_logs`, `moas`, `partners`) — that is
+your confirmation.
+
+The API now answers this case with a 500 whose message names
+`fix-client-permissions.sql`, so the banner tells you what to run instead of
+showing the raw Postgres text.
 
 ## Error: `This account has no profile` / `PGRST116`
 
@@ -115,9 +129,10 @@ Two client-side improvements make this state much less confusing:
 - Errors raised while a dialog is open are shown **inside the dialog**. A toast
   sits below the modal overlay (`z-index` 3000 vs 4000), so before this change a
   failed "Create account" looked like the button did nothing.
-- The API now answers schema drift with a 500 and an explanation naming this
-  file, instead of a bare 400 (`column profiles.dept does not exist`) that only
-  appeared in the console.
+- The API now answers schema drift with a 500 and an explanation naming the
+  right repair file, instead of a bare 400 (`column profiles.dept does not
+  exist`) that only appeared in the console. Missing privileges (42501) point at
+  `fix-client-permissions.sql`; missing objects point at this file.
 
 ## Account creation API returns 403
 

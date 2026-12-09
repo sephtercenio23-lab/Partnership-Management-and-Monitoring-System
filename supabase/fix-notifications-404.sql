@@ -242,13 +242,37 @@ end $$;
 -- 5. Privileges ---------------------------------------------------------------
 -- RLS policies only filter rows; without these GRANTs PostgREST answers
 -- 42501 (permission denied) instead of the rows.
+
+-- 5a. service_role (the Vercel API functions in api/*.js).
+-- This is the cause of `POST /api/accounts` -> 400
+--   permission denied for table profiles
+-- Account creation/editing runs server-side with SUPABASE_SECRET_KEY, and that
+-- key maps to service_role. Row level security is bypassed for service_role but
+-- ordinary SQL privileges are NOT: every write needs an explicit GRANT. A
+-- project created from an older schema never had them, and even a current
+-- schema granted only notifications.
+grant usage on schema public to service_role;
+
+do $$
+declare
+  t text;
+  tables text[] := array['profiles','audit_logs','moas','partners',
+                         'departments','settings','notifications','login_attempts'];
+begin
+  foreach t in array tables loop
+    if to_regclass('public.'||t) is not null then
+      execute format('grant select, insert, update, delete on public.%I to service_role', t);
+    end if;
+  end loop;
+end $$;
+
+grant usage, select on all sequences in schema public to service_role;
+
 grant usage on schema public to authenticated;
 
 revoke all on public.notifications from anon, authenticated;
 grant select on public.notifications to authenticated;
-grant select, insert, update on public.notifications to service_role;
 grant usage, select on all sequences in schema public to authenticated;
-grant usage, select on all sequences in schema public to service_role;
 
 do $$
 begin
@@ -266,8 +290,8 @@ grant execute on function public.sync_all_expiration_notifications() to service_
 
 revoke all on function public.sync_notifications() from public, anon;
 revoke all on function public.mark_notifications_read(bigint[]) from public, anon;
-grant execute on function public.sync_notifications() to authenticated;
-grant execute on function public.mark_notifications_read(bigint[]) to authenticated;
+grant execute on function public.sync_notifications() to authenticated, service_role;
+grant execute on function public.mark_notifications_read(bigint[]) to authenticated, service_role;
 
 -- 6. Reload the PostgREST schema cache ---------------------------------------
 -- Without this the API can keep answering 404 for a while even though the
@@ -301,4 +325,19 @@ select 'mark_notifications_read(bigint[])',
 union all
 select 'sync_all_expiration_notifications()',
        to_regprocedure('public.sync_all_expiration_notifications()') is not null,
-       has_function_privilege('service_role', 'public.sync_all_expiration_notifications()', 'EXECUTE');
+       has_function_privilege('service_role', 'public.sync_all_expiration_notifications()', 'EXECUTE')
+union all
+-- Account creation runs server-side as service_role. It needs INSERT on
+-- profiles and audit_logs; before this repair it got "permission denied".
+select 'service_role can write profiles',
+       to_regclass('public.profiles') is not null,
+       has_table_privilege('service_role','public.profiles','INSERT')
+       and has_table_privilege('service_role','public.profiles','UPDATE')
+union all
+select 'service_role can write audit_logs',
+       to_regclass('public.audit_logs') is not null,
+       has_table_privilege('service_role','public.audit_logs','INSERT')
+union all
+select 'service_role can write notifications',
+       to_regclass('public.notifications') is not null,
+       has_table_privilege('service_role','public.notifications','INSERT');

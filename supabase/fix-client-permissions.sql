@@ -1,9 +1,16 @@
 -- ============================================================================
 -- FIX: "permission denied for table profiles" (SQLSTATE 42501)
 --
--- Symptom: the deployed site shows only the text
+-- Symptom A (browser): the site 403s on /rest/v1/profiles and shows
 --   permission denied for table profiles
--- and the browser console shows a 403 for the Supabase /rest/v1/profiles call.
+--
+-- Symptom B (server): the Create account dialog shows the red banner
+--   permission denied for table profiles
+-- and the console shows POST /api/accounts -> 400. The account API runs with
+-- SUPABASE_SECRET_KEY, which maps to Supabase's `service_role`. service_role
+-- bypasses RLS but NOT ordinary SQL privileges, and older schemas never granted
+-- it INSERT on profiles/audit_logs. That is what blocks account creation.
+-- Both roles are repaired below.
 --
 -- Cause: row level security (RLS) policies only decide WHICH ROWS a user may
 -- see. The signed-in role also needs SQL privileges (GRANT) on the tables.
@@ -101,16 +108,52 @@ begin
 
 end $$;
 
+-- ---------------------------------------------------------------------------
+-- service_role: the Vercel API functions (api/accounts.js, api/moas.js,
+-- api/cron.js) authenticate with SUPABASE_SECRET_KEY and therefore run as
+-- service_role. This block is what fixes "Create account" failing with
+-- "permission denied for table profiles".
+-- ---------------------------------------------------------------------------
+do $$
+declare
+  t text;
+  tables text[] := array['profiles','audit_logs','moas','partners',
+                         'departments','settings','notifications','login_attempts'];
+begin
+  grant usage on schema public to service_role;
+
+  foreach t in array tables loop
+    if to_regclass('public.'||t) is not null then
+      execute format('grant select, insert, update, delete on public.%I to service_role', t);
+    end if;
+  end loop;
+
+  grant usage, select on all sequences in schema public to service_role;
+
+  if to_regprocedure('public.sync_all_expiration_notifications()') is not null then
+    grant execute on function public.sync_all_expiration_notifications() to service_role;
+  end if;
+  if to_regprocedure('public.sync_notifications()') is not null then
+    grant execute on function public.sync_notifications() to service_role;
+  end if;
+  if to_regprocedure('public.mark_notifications_read(bigint[])') is not null then
+    grant execute on function public.mark_notifications_read(bigint[]) to service_role;
+  end if;
+end $$;
+
 -- Tables/sequences created by this schema later on keep working.
 alter default privileges in schema public grant select on tables to authenticated;
 alter default privileges in schema public grant usage, select on sequences to authenticated;
 
--- Verify: every row must show can_select = true (and rls = true).
+-- Verify: every row must show can_select = true (and rls = true), and the
+-- server needs write access for the account/MOA APIs to work at all.
 select c.relname as object,
        c.relrowsecurity as rls,
        has_table_privilege('authenticated', c.oid, 'SELECT') as can_select,
        has_table_privilege('authenticated', c.oid, 'INSERT') as can_insert,
        has_table_privilege('authenticated', c.oid, 'UPDATE') as can_update,
+       has_table_privilege('service_role', c.oid, 'INSERT') as api_can_insert,
+       has_table_privilege('service_role', c.oid, 'UPDATE') as api_can_update,
        (select count(*) from pg_policies p
          where p.schemaname='public' and p.tablename=c.relname) as policies
 from pg_class c
