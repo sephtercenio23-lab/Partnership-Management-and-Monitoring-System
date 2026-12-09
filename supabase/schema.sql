@@ -25,7 +25,38 @@ insert into public.departments(name) values
 on conflict (name) do nothing;
 
 -- The Dean's department decides which MOA notifications they receive.
-alter table public.profiles add column if not exists dept text references public.departments(name);
+--
+-- This is done in two steps on purpose. `alter table ... add column if not
+-- exists dept text references public.departments(name)` silently does NOTHING
+-- when the column already exists, so a project where `dept` was added once
+-- without the foreign key (or where the column was dropped and re-added by
+-- hand) can never be repaired by the one-liner. Worse, every function that
+-- reads `profiles.dept` then fails at run time:
+--   "record \"prof\" has no field \"dept\"" (SQLSTATE 42703) -> HTTP 400 on
+--   POST /rest/v1/rpc/sync_notifications, and POST /api/accounts 400 when the
+--   service role loads the actor profile.
+-- Adding the column and the constraint separately makes this file able to
+-- repair both halves.
+alter table public.profiles add column if not exists dept text;
+
+do $$
+begin
+  if not exists(
+    select 1 from pg_constraint
+    where conname='profiles_dept_fkey'
+      and conrelid='public.profiles'::regclass
+  ) then
+    begin
+      alter table public.profiles
+        add constraint profiles_dept_fkey
+        foreign key (dept) references public.departments(name);
+    exception when others then
+      -- Existing rows may point at departments that were deleted by hand.
+      -- Keep the column usable; the UI only offers rows from public.departments.
+      raise notice 'Skipped profiles.dept foreign key: %', sqlerrm;
+    end;
+  end if;
+end $$;
 
 create table if not exists public.settings(
   id int primary key check(id=1),

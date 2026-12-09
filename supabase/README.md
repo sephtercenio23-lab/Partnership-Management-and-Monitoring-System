@@ -64,14 +64,24 @@ npm run check
 
 The schema was never installed. Run all of `schema.sql`.
 
-## Console 404s for `sync_notifications` / `notifications` / `moa_status`
+## Console 404s / 400s for `sync_notifications` / `notifications` / `moa_status`
+## and "I cannot create accounts"
 
-Symptom (browser console, repeating on every page load / navigation):
+Symptom (browser console):
 
 ```
 POST https://<project>.supabase.co/rest/v1/rpc/sync_notifications  404 (Not Found)
 GET  https://<project>.supabase.co/rest/v1/notifications?select=*  404 (Not Found)
+POST https://<project>.supabase.co/rest/v1/rpc/sync_notifications  400 (Bad Request)
+POST https://<project>-<slug>.vercel.app/api/accounts              400 (Bad Request)
+[PU] Could not load notifications: record "prof" has no field "dept"
 ```
+
+`404` = the table/function is missing. `400` with **`record "prof" has no
+field "dept"`** = the `profiles.dept` column is missing, which is also what
+makes **account creation fail**: `POST /api/accounts` loads the signed-in
+admin's profile with `select('*')`, so the same missing column aborts the
+request and the "Create account" dialog used to close with no visible reason.
 
 These are database objects, not Vercel API routes. PostgREST answers **404**
 when the table/function is missing from its schema cache — the deployed
@@ -90,13 +100,24 @@ Fix (2 minutes):
    then reloads the PostgREST schema cache (`notify pgrst, 'reload schema'`).
 3. The last query prints a verification table — every row must show
    `exists = true` and `can_select = true`.
-4. Reload the site (hard refresh: **Ctrl+Shift+R**). The 404s are gone.
+4. Reload the site (hard refresh: **Ctrl+Shift+R**). The 404s are gone and
+   account creation works again.
 
 If other objects are also missing (`partners`, `audit_logs`, `moa_status`,
 triggers, …), run the whole `schema.sql` instead — it creates everything
-and is equally safe to rerun. The app now also caches a missing-notifications
-failure for the session and logs one `[PU]` warning with these instructions,
-instead of spamming the same 404 on every sidebar navigation.
+and is equally safe to rerun.
+
+Two client-side improvements make this state much less confusing:
+
+- A missing-schema failure is cached for the session, so the same request is
+  not retried on every sidebar navigation; one `[PU]` warning explains the fix
+  instead of a wall of 404s.
+- Errors raised while a dialog is open are shown **inside the dialog**. A toast
+  sits below the modal overlay (`z-index` 3000 vs 4000), so before this change a
+  failed "Create account" looked like the button did nothing.
+- The API now answers schema drift with a 500 and an explanation naming this
+  file, instead of a bare 400 (`column profiles.dept does not exist`) that only
+  appeared in the console.
 
 ## Account creation API returns 403
 

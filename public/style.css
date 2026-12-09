@@ -209,6 +209,25 @@ button.busy{display:inline-flex;align-items:center;justify-content:center;gap:8p
 @media(prefers-reduced-motion:reduce){.btn-spinner{animation-duration:2s}}
 #toast{position:fixed;left:50%;bottom:24px;transform:translate(-50%,16px);z-index:3000;max-width:calc(100vw - 32px);width:420px;background:var(--heading);color:#fff;border-radius:10px;padding:14px 16px;box-shadow:0 12px 32px rgba(0,0,0,.25);font-size:13.5px;line-height:1.5;display:none}
 #toast[style*="block"]{display:block!important;opacity:1;transform:translate(-50%,0)}
+/* ---------- In-dialog error banner ----------
+   #toast is z-index 3000 and the dialog overlay is 4000, so a toast raised
+   while a form is open is invisible behind it. Failures inside a dialog are
+   rendered here instead, with the toast kept for page-level messages. */
+.form-error-banner{
+  background:rgba(192,57,43,.08);
+  border:1px solid rgba(192,57,43,.38);
+  border-left:4px solid var(--danger);
+  color:var(--danger);
+  border-radius:8px;
+  padding:10px 12px;
+  font-size:12.5px;
+  font-weight:600;
+  line-height:1.55;
+  margin:0 0 4px;
+  white-space:pre-line;
+}
+.form-error-banner[hidden]{display:none!important}
+
 [hidden]{display:none!important}
 
 /* ============================================================================
