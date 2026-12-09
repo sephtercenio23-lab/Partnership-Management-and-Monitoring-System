@@ -13,6 +13,19 @@ const DATE_RE=/^\d{4}-\d{2}-\d{2}$/;
 const clean=v=>String(v??'').replace(/[\u0000-\u001f\u007f<>]/g,'').trim().replace(/\s+/g,' ');
 
 function bad(message){const e=Error(message);e.status=400;return e}
+
+/* Missing column / relation / function = the Supabase project was never given
+   the current schema. Translate it into an actionable instruction instead of a
+   bare 400 that only shows up in the browser console. */
+const SCHEMA_DRIFT=/42703|42P01|42883|PGRST20[2-5]|does not exist|Could not find the (table|function)|has no field/i;
+const SCHEMA_HINT='The Supabase database is missing part of the current schema, so this action cannot run. Open Supabase -> SQL Editor, paste the whole contents of supabase/fix-notifications-404.sql (or the full supabase/schema.sql) and press Run, then reload the site and retry.';
+function schemaError(e){
+  if(!SCHEMA_DRIFT.test(String(e?.code||'')+' '+String(e?.message||'')))return null;
+  const x=Error(SCHEMA_HINT);
+  x.status=500;
+  x.detail=e?.message||'';
+  return x;
+}
 const todayPH=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Manila',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 const isDate=v=>DATE_RE.test(v)&&!Number.isNaN(Date.parse(v+'T00:00:00Z'));
 
@@ -42,7 +55,8 @@ export default async function handler(req,res){
   const token=req.headers.authorization?.match(/^Bearer (.+)$/)?.[1];if(!token)return res.status(401).json({error:'Sign in required'});
   const s=serverSupabase();
   const {data:{user},error}=await s.auth.getUser(token);if(error||!user)return res.status(401).json({error:'Invalid session'});
-  const {data:actor}=await s.from('profiles').select('*').eq('id',user.id).single();
+  const {data:actor,error:actorError}=await s.from('profiles').select('*').eq('id',user.id).single();
+  if(actorError)throw schemaError(actorError)||actorError;
   /* Only the Authorized Staff and the Super Admin may add or update records. */
   if(!actor?.active||!['staff','super_admin'].includes(actor.role))return res.status(403).json({error:'Forbidden'});
   const b=typeof req.body==='string'?JSON.parse(req.body):(req.body||{});
@@ -74,5 +88,8 @@ export default async function handler(req,res){
   }
   await s.from('audit_logs').insert({actor:actor.id,kind:'moa',action:action==='update'?'Update':'Insert',detail:String(id)});
   return res.json({ok:true,id});
- }catch(e){return res.status(e.status||400).json({error:e.message||'Request failed'});}
+ }catch(e){
+   const x=schemaError(e)||e;
+   return res.status(x.status||400).json({error:x.message||'Request failed',detail:x.detail||undefined});
+ }
 }

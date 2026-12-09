@@ -1,26 +1,107 @@
 -- ============================================================================
--- FIX: console 404s for `sync_notifications` (RPC) and `notifications` (table)
+-- FIX: console errors for `sync_notifications` / `notifications`
 --
--- Symptom (browser console, on every page load / navigation):
---   POST https://<project>.supabase.co/rest/v1/rpc/sync_notifications  404
---   GET  https://<project>.supabase.co/rest/v1/notifications?select=*  404
+-- Symptom (browser console):
+--   POST /rest/v1/rpc/sync_notifications              404  (table/function missing)
+--   GET  /rest/v1/notifications?select=*              404  (table missing)
+--   POST /rest/v1/rpc/sync_notifications              400 + [PU] "Could not load
+--        notifications: record \"prof\" has no field \"dept\""   <-- this file
+--   POST /api/accounts                                400 (cannot create accounts)
 --
--- Cause: the deployed Supabase project is missing the `notifications` table
--- and the `sync_notifications()` function (PostgREST answers 404 when a
--- table/function is not in its schema cache). The app code is fine - the
--- database was never fully set up with the current schema, or an older
--- schema was installed before notifications existed.
+-- Causes, both repaired here:
+--   1. The deployed project is missing the `notifications` table and the
+--      `sync_notifications()` function. PostgREST answers 404 for objects that
+--      are not in its schema cache.
+--   2. `public.profiles.dept` is missing. Every notification function reads it,
+--      so they fail with SQLSTATE 42703 ("record \"prof\" has no field \"dept\"")
+--      which surfaces as HTTP 400 on the RPC, and `POST /api/accounts` fails the
+--      same way when the service role loads the signed-in admin's profile -
+--      that is why no account can be created.
 --
 -- How to run: Supabase dashboard -> SQL Editor -> paste this WHOLE file
 --   -> Run. Then reload the site (hard refresh: Ctrl+Shift+R).
 --   It is idempotent: safe to re-run, keeps all existing data.
 --
--- This file is the focused repair for the notifications 404s. If OTHER
--- objects are also missing (moa_status, partners, audit_logs, ...), run
--- the whole `supabase/schema.sql` instead - it creates everything.
+-- If OTHER objects are also missing (moa_status, partners, audit_logs, ...),
+-- run the whole `supabase/schema.sql` instead - it creates everything.
 --
 -- NOTE: the SQL Editor only understands SQL. Never paste `npm ...` here.
 -- ============================================================================
+
+-- 0. Base tables the repair reads --------------------------------------------
+-- Everything below touches profiles / moas / settings, so they are created
+-- first when the project is empty. `if not exists` keeps this a no-op on a
+-- project that already has them (the normal case).
+create table if not exists public.profiles(
+  id uuid primary key references auth.users(id) on delete cascade,
+  name text not null,
+  email text not null,
+  role text not null check(role in ('dean','staff','admin','super_admin')),
+  active boolean not null default true
+);
+
+create table if not exists public.departments(name text primary key);
+
+insert into public.departments(name) values
+  ('RPSEA'),('ECOAST'),('SBE'),('SOC'),('PBS'),('PUMMA'),
+  ('School of Nursing'),('Pharmacy'),('PGS')
+on conflict (name) do nothing;
+
+create table if not exists public.settings(
+  id int primary key check(id=1),
+  days int not null check(days between 1 and 365)
+);
+
+insert into public.settings(id,days) values(1,30) on conflict (id) do nothing;
+
+create table if not exists public.moas(
+  id bigint generated always as identity primary key,
+  name text not null check(length(trim(name))>0),
+  dept text not null references public.departments(name),
+  category text not null check(category in ('Local','International')),
+  signed date not null,
+  expiry date,
+  archived boolean not null default false,
+  file_path text,
+  history jsonb not null default '[]',
+  marked_inactive boolean not null default false
+);
+
+-- Columns added after the first release. Each is repaired independently so a
+-- project stuck on an older schema becomes usable again.
+alter table public.moas alter column expiry drop not null;
+alter table public.moas add column if not exists title text not null default '';
+alter table public.moas add column if not exists marked_inactive boolean not null default false;
+alter table public.moas add column if not exists inactive_reason text;
+alter table public.moas add column if not exists inactive_date date;
+update public.moas set title=name where title is null or length(trim(title))=0;
+
+-- profiles.dept: the column the notification functions depend on ------------
+-- `add column if not exists dept text references ...` skips silently when the
+-- column already exists, so the column and its foreign key are added in two
+-- separate steps. This is what lets the file repair a project whose `dept`
+-- column is missing entirely - the cause of
+--   "record \"prof\" has no field \"dept\"" (42703) on sync_notifications
+--   and on POST /api/accounts (which blocks account creation).
+alter table public.profiles add column if not exists dept text;
+
+do $$
+begin
+  if not exists(
+    select 1 from pg_constraint
+    where conname='profiles_dept_fkey' and conrelid='public.profiles'::regclass
+  ) then
+    begin
+      alter table public.profiles
+        add constraint profiles_dept_fkey
+        foreign key (dept) references public.departments(name);
+    exception when others then
+      -- Existing rows may point at departments deleted by hand. Keep the
+      -- column usable; the UI only offers rows from public.departments.
+      raise notice 'Skipped profiles.dept foreign key: %', sqlerrm;
+    end;
+  end if;
+end $$;
 
 -- 1. Notifications table ------------------------------------------------------
 create table if not exists public.notifications(
@@ -194,10 +275,17 @@ grant execute on function public.mark_notifications_read(bigint[]) to authentica
 notify pgrst, 'reload schema';
 
 -- 7. Verification -------------------------------------------------------------
--- Every row below should show exists = true and can_select = true.
-select 'notifications table' as object,
-       to_regclass('public.notifications') is not null as exists,
-       has_table_privilege('authenticated', 'public.notifications', 'SELECT') as can_select
+-- Every row below must show exists = true and can_select = true. The first row
+-- is the one that was breaking account creation ("prof" has no field "dept").
+select 'profiles.dept column' as object,
+       exists(select 1 from information_schema.columns
+               where table_schema='public' and table_name='profiles'
+                 and column_name='dept') as exists,
+       has_column_privilege('authenticated','public.profiles','dept','SELECT') as can_select
+union all
+select 'notifications table',
+       to_regclass('public.notifications') is not null,
+       has_table_privilege('authenticated', 'public.notifications', 'SELECT')
 union all
 select 'moa_status view',
        to_regclass('public.moa_status') is not null,

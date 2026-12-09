@@ -21,6 +21,19 @@ const nameOk=v=>NAME_RE.test(String(v||'').trim())&&String(v||'').trim().length<
 
 function bad(message){const e=Error(message);e.status=400;return e}
 
+/* Missing column / relation / function = the Supabase project was never given
+   the current schema. Translate it into an instruction the operator can act on
+   instead of returning a bare 400 that the browser only prints to the console. */
+const SCHEMA_DRIFT=/42703|42P01|42883|PGRST20[2-5]|does not exist|Could not find the (table|function)|has no field/i;
+const SCHEMA_HINT='The Supabase database is missing part of the current schema, so this action cannot run. Open Supabase -> SQL Editor, paste the whole contents of supabase/fix-notifications-404.sql (or the full supabase/schema.sql) and press Run, then reload the site and retry.';
+function schemaError(e){
+  if(!SCHEMA_DRIFT.test(String(e?.code||'')+' '+String(e?.message||'')))return null;
+  const x=Error(SCHEMA_HINT);
+  x.status=500;
+  x.detail=e?.message||'';
+  return x;
+}
+
 /* Notifications are best-effort: the account action itself must not fail if a
    notification cannot be written. The database triggers cover account
    creation, deactivation and role changes. */
@@ -56,7 +69,7 @@ export default async function handler(req,res){
   const s=serverSupabase();
   const {data:{user},error}=await s.auth.getUser(token); if(error||!user)return res.status(401).json({error:'Invalid session. Sign in again and retry.'});
   const {data:actor,error:profileError}=await s.from('profiles').select('*').eq('id',user.id).maybeSingle();
-  if(profileError)throw profileError;
+  if(profileError)throw schemaError(profileError)||profileError;
   if(!actor)return res.status(403).json({error:'No profile for this login was found by the account API. Confirm that Vercel SUPABASE_URL points to the same Supabase project as this site and that the signed-in user has a profiles row.'});
   if(!actor.active)return res.status(403).json({error:'This account is deactivated. Ask a Super Admin to reactivate it.'});
   if(!['admin','super_admin'].includes(actor.role))return res.status(403).json({error:'Only an active Admin or Super Admin can manage accounts.'});
@@ -84,7 +97,7 @@ export default async function handler(req,res){
     if(r.error)throw r.error;
     id=r.data.user.id;
     const p=await s.from('profiles').insert({id,name:v.name,email:v.email,role:v.role,dept:v.dept});
-    if(p.error){await s.auth.admin.deleteUser(id);throw p.error;}
+    if(p.error){await s.auth.admin.deleteUser(id);throw schemaError(p.error)||p.error;}
   } else {
     const {data}=await s.from('profiles').select('*').eq('id',id).single();
     target=data;
@@ -125,5 +138,10 @@ export default async function handler(req,res){
     });
   }
   return res.json({ok:true});
- }catch(e){return res.status(e.status||400).json({error:e.message||'Request failed'});}
+ }catch(e){
+   /* Schema drift arrives from anywhere in the handler; always answer with the
+      actionable instruction rather than a bare 400 the operator cannot decode. */
+   const x=schemaError(e)||e;
+   return res.status(x.status||400).json({error:x.message||'Request failed',detail:x.detail||undefined});
+ }
 }

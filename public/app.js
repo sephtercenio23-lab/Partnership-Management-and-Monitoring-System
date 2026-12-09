@@ -391,12 +391,17 @@ function paintBell(){
    log one actionable warning instead. The real fix is running
    supabase/fix-notifications-404.sql in Supabase -> SQL Editor. */
 let notifUnavailable=false;
+/* Any of these means the deployed Supabase project is missing schema the app
+   expects: 42P01 missing table, 42703 missing column (e.g. profiles.dept),
+   42883 missing function, PGRST202/PGRST205 not in PostgREST's cache. They all
+   disappear once the repair SQL has been run, so they are cached as one
+   condition instead of spamming the console on every render. */
 const isMissingDbObject=e=>{
   const code=String(e?.code||''), msg=String(e?.message||e||'');
-  return code==='PGRST202'||code==='PGRST205'||code==='42P01'||code==='404'
-    ||/could not find (the )?(table|function)|does not exist|404/i.test(msg);
+  return ['PGRST202','PGRST205','42P01','42703','42883','404'].includes(code)
+    ||/could not find (the )?(table|function)|has no field|does not exist|404/i.test(msg);
 };
-const NOTIF_FIX_HINT='Notifications are unavailable because the Supabase project is missing the notifications table / sync_notifications() function. Fix: Supabase -> SQL Editor -> run supabase/fix-notifications-404.sql -> reload the page.';
+const NOTIF_FIX_HINT='Notifications need part of the Supabase schema that this project is missing (the notifications table, sync_notifications(), or profiles.dept). Fix: Supabase -> SQL Editor -> run supabase/fix-notifications-404.sql -> reload the page.';
 async function loadNotifications(){
  if(notifUnavailable){notifications=[];unread=0;return}
  try{
@@ -479,6 +484,22 @@ async function render(){try{await load();await loadNotifications();app.className
  await view()}catch(e){if(document.getElementById('startup'))fail(e);else notify(e.message)}}
 
 /* ---------- generic dialog used by MOA/account forms ---------- */
+/* Inline, modal-visible error banner. Used instead of a toast whenever the
+   failure happens while a dialog is open. */
+function formError(form,message){
+ if(!form)return notify(message);
+ let box=form.querySelector(':scope > .form-error-banner');
+ if(!box){
+   box=document.createElement('div');
+   box.className='form-error-banner';
+   box.setAttribute('role','alert');
+   form.insertBefore(box,form.querySelector('.modal-actions'));
+ }
+ box.textContent=String(message||'Could not save.');
+ box.hidden=false;
+ try{box.scrollIntoView?.({block:'nearest'})}catch(ignore){}
+ return box;
+}
 function dialog(title,body,submit,{label='Save'}={}){
  openModal(`<form id="form" novalidate><h2 id="modalTitle">${title}</h2>${body}<div class="modal-actions"><button type="button" id="close">Close</button>${submit?`<button type="submit" class="primary">${label}</button>`:''}</div></form>`);
  attachValidation(modalEl);wirePasswordToggles(modalEl);
@@ -492,7 +513,10 @@ function dialog(title,body,submit,{label='Save'}={}){
   const btn=form.querySelector('button[type="submit"]');
   const restore=busy(btn,'Saving...');
   try{const result=await submit(new FormData(form));if(result===false)return;closeModal();await render();notify('Saved successfully')}
-  catch(err){notify(err?.message||'Could not save the record.')}
+  /* Show the failure inside the open dialog: #toast sits below the modal
+     overlay (z-index 3000 vs 4000), so a toast raised while the form is open is
+     hidden behind it and the form looks like it silently did nothing. */
+  catch(err){formError(form,err?.message||'Could not save the record.')}
   finally{delete form.dataset.busy;if(btn.isConnected)restore()}
  };
 }
@@ -690,7 +714,24 @@ function bindRows(){
  ];
  for(const [key,fn] of actions)document.querySelectorAll(`[data-${key}]`).forEach(b=>b.onclick=()=>fn(records.find(r=>String(r.id)===b.dataset[key])));
 }
-async function api(path,body){const {data:{session}}=await s.auth.getSession();const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+session.access_token},body:JSON.stringify(body)});const d=await r.json();if(!r.ok)throw Error(d.error);return d}
+async function api(path,body){
+ const {data:{session}}=await s.auth.getSession();
+ if(!session)throw Error('Your session expired. Sign in again and retry.');
+ const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+session.access_token},body:JSON.stringify(body)});
+ /* The API can answer with an HTML error page (bad deployment, proxy timeout),
+    so never assume the body is JSON - a parse failure would hide the real cause. */
+ let d=null;
+ try{d=await r.json()}catch(parseError){
+   const e=Error('The server did not return a usable response (HTTP '+r.status+'). Check the Vercel function logs, then retry.');
+   e.status=r.status;throw e;
+ }
+ if(!r.ok){
+   const e=Error(d?.error||'Request failed (HTTP '+r.status+')');
+   e.status=r.status;e.detail=d?.detail;
+   throw e;
+ }
+ return d;
+}
 async function view(){const v=$('#view');
  if(page==='Dashboard'){
   const live=records.filter(r=>!r.archived);
