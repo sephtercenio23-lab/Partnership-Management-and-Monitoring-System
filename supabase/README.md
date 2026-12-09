@@ -64,12 +64,39 @@ npm run check
 
 The schema was never installed. Run all of `schema.sql`.
 
-## Console 404s for `moa_status` / `sync_notifications`
+## Console 404s for `sync_notifications` / `notifications` / `moa_status`
 
-These are database objects, not Vercel API routes. They are created by the
-current `schema.sql`. Run the whole file in Supabase → SQL Editor, confirm it
-finishes successfully, and reload the site. It is safe to rerun and does not
-delete existing agreement data.
+Symptom (browser console, repeating on every page load / navigation):
+
+```
+POST https://<project>.supabase.co/rest/v1/rpc/sync_notifications  404 (Not Found)
+GET  https://<project>.supabase.co/rest/v1/notifications?select=*  404 (Not Found)
+```
+
+These are database objects, not Vercel API routes. PostgREST answers **404**
+when the table/function is missing from its schema cache — the deployed
+Supabase project never received the current schema (or received an older one
+from before notifications existed). Pushing code to GitHub / redeploying on
+Vercel does **not** fix this; the database itself must be repaired.
+
+Fix (2 minutes):
+
+1. Supabase dashboard → **SQL Editor** → **New query**.
+2. Paste the **whole** contents of `fix-notifications-404.sql` (this folder)
+   → **Run**. It is idempotent and keeps all existing data. It creates the
+   `notifications` table, the `sync_notifications()` /
+   `mark_notifications_read()` / `sync_all_expiration_notifications()` RPCs,
+   the RLS policy, the table/function privileges, and the `moa_status` view,
+   then reloads the PostgREST schema cache (`notify pgrst, 'reload schema'`).
+3. The last query prints a verification table — every row must show
+   `exists = true` and `can_select = true`.
+4. Reload the site (hard refresh: **Ctrl+Shift+R**). The 404s are gone.
+
+If other objects are also missing (`partners`, `audit_logs`, `moa_status`,
+triggers, …), run the whole `schema.sql` instead — it creates everything
+and is equally safe to rerun. The app now also caches a missing-notifications
+failure for the session and logs one `[PU]` warning with these instructions,
+instead of spamming the same 404 on every sidebar navigation.
 
 ## Account creation API returns 403
 
