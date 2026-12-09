@@ -1,10 +1,15 @@
 import {createClient} from '@supabase/supabase-js';
+import nodemailer from 'nodemailer';
 
 /* ============================================================================
    Daily expiration-alert email job (Vercel Cron).
    Creates any missing expiration notifications for every eligible account,
-   then emails the school address of each recipient. The browser bell uses the
-   same notifications table, so an alert appears in both places.
+   then emails the school address of each recipient through the configured
+   SMTP server. The browser bell uses the same notifications table, so an
+   alert appears in both places.
+
+   Supabase's Auth SMTP setting cannot send these custom messages, so this
+   job connects to the same SMTP server directly using SMTP_* variables.
    ============================================================================ */
 const SCHOOL_EMAIL=/^[A-Za-z0-9._%+-]+@panpacificu\.edu\.ph$/i;
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -15,8 +20,13 @@ export default async function handler(req,res){
  if(req.headers.authorization!==`Bearer ${secret}`)return res.status(401).json({error:'Unauthorized'});
  if(!process.env.SUPABASE_URL||!process.env.SUPABASE_SECRET_KEY)
    return res.status(500).json({error:'Supabase environment variables are missing'});
- const key=process.env.RESEND_API_KEY;
- if(!key)return res.status(500).json({error:'RESEND_API_KEY is not configured'});
+ const host=process.env.SMTP_HOST, user=process.env.SMTP_USER, pass=process.env.SMTP_PASS;
+ const port=Number(process.env.SMTP_PORT||587);
+ if(!host||!user||!pass||!Number.isInteger(port)||port<1)
+   return res.status(500).json({error:'SMTP_HOST, SMTP_PORT, SMTP_USER and SMTP_PASS are required'});
+ const secure=process.env.SMTP_SECURE?process.env.SMTP_SECURE==='true':port===465;
+ const from=process.env.SMTP_FROM||user;
+ const transporter=nodemailer.createTransport({host,port,secure,auth:{user,pass}});
  const s=createClient(process.env.SUPABASE_URL,process.env.SUPABASE_SECRET_KEY,{auth:{persistSession:false,autoRefreshToken:false}});
  try{
   const sync=await s.rpc('sync_all_expiration_notifications');
@@ -33,7 +43,6 @@ export default async function handler(req,res){
   const {data:profiles,error:pErr}=await s.from('profiles').select('id,email,name,active').in('id',ids);
   if(pErr)throw pErr;
   const byId=new Map((profiles||[]).map(p=>[p.id,p]));
-  const from=process.env.RESEND_FROM||'Partnership Portal <onboarding@resend.dev>';
   let sent=0,skipped=0;
   for(const n of rows){
    const p=byId.get(n.recipient);
@@ -42,14 +51,10 @@ export default async function handler(req,res){
     skipped++;continue;
    }
    const html=`<div style="font-family:Arial,sans-serif"><h2 style="color:#1b4557">${esc(n.title)}</h2><p>${esc(n.detail||'')}</p><p>Open the Partnership Portal to review this MOA.</p></div>`;
-   const r=await fetch('https://api.resend.com/emails',{
-    method:'POST',
-    headers:{Authorization:`Bearer ${key}`,'Content-Type':'application/json'},
-    body:JSON.stringify({from,to:[p.email],subject:n.title,html})
-   });
-   if(!r.ok){
-    const text=await r.text();
-    return res.status(502).json({error:'Email provider rejected a message',detail:text.slice(0,500),sent});
+   try{
+    await transporter.sendMail({from,to:p.email,subject:n.title,html});
+   }catch(e){
+    return res.status(502).json({error:'SMTP server rejected a message',detail:String(e.message||e).slice(0,500),sent});
    }
    await s.from('notifications').update({emailed_at:new Date().toISOString()}).eq('id',n.id);
    sent++;

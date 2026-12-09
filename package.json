@@ -4,7 +4,8 @@
   "type": "module",
   "dependencies": {
     "@supabase/supabase-js": "^2.49.0",
-    "@vercel/speed-insights": "^2.1.1"
+    "@vercel/speed-insights": "^2.1.1",
+    "nodemailer": "^6.10.1"
   },
   "scripts": {
     "check": "node --check public/app.js && node --check api/accounts.js && node --check api/moas.js && node --check api/config.js && node --check api/cron.js && node --check scripts/seed-accounts.mjs",
