@@ -69,7 +69,9 @@ The schema was never installed. Run all of `schema.sql`.
 These are database objects, not Vercel API routes. They are created by the
 current `schema.sql`. Run the whole file in Supabase → SQL Editor, confirm it
 finishes successfully, and reload the site. It is safe to rerun and does not
-delete existing agreement data.
+delete existing agreement data. The portal now routes notification requests
+through its API and displays this setup guidance instead of generating
+repeated browser-console 404s when the notification objects are not installed.
 
 ## Account creation API returns 403
 

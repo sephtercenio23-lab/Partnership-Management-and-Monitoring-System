@@ -4,7 +4,7 @@ injectSpeedInsights();
 const $=s=>document.querySelector(s), app=$('#app'), modalEl=$('#modal');
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const roles={dean:'Dean / Department Head',staff:'Partnership Office Director / Authorized Staff',admin:'Admin',super_admin:'Super Admin'};
-let s,profile,records=[],departments=[],partners=[],days=30,page='Dashboard',filter={q:'',dept:'',category:'',status:''},me=null,notifications=[],unread=0;
+let s,profile,records=[],departments=[],partners=[],days=30,page='Dashboard',filter={q:'',dept:'',category:'',status:''},me=null,notifications=[],unread=0,notificationsUnavailable=false;
 const edit=()=>['staff','super_admin'].includes(profile.role), accounts=()=>['admin','super_admin'].includes(profile.role), superUser=()=>profile.role==='super_admin';
 const LOGO='pu-logo.png';
 const CREST='pu-crest.png';
@@ -378,26 +378,30 @@ const when=d=>{const x=new Date(d);return Number.isNaN(x.getTime())?'':x.toLocal
 function notifItem(n){
  return `<div class="notif-item${n.read_at?'':' unread'}"><div><b>${esc(n.title)}</b><p>${esc(n.detail||'')}</p><small>${esc(when(n.created_at))}</small></div></div>`;
 }
+const notificationSetupMessage='<div class="notif-setup-warning"><b>Notifications need setup</b><p>The Supabase project is missing notification database objects. Ask your administrator to run the full <code>supabase/schema.sql</code> file in Supabase → SQL Editor, then reload.</p></div>';
 function paintBell(){
  const count=$('#bellCount');
  if(count){count.textContent=String(unread);count.hidden=unread===0}
  const list=$('#notifList');
- if(list)list.innerHTML=notifications.slice(0,8).map(notifItem).join('')||'<p class="notif-empty">No notifications.</p>';
+ if(list)list.innerHTML=notificationsUnavailable?notificationSetupMessage:(notifications.slice(0,8).map(notifItem).join('')||'<p class="notif-empty">No notifications.</p>');
 }
 async function loadNotifications(){
  try{
-  await s.rpc('sync_notifications');
-  notifications=check(await s.from('notifications').select('*').order('created_at',{ascending:false}).limit(50))||[];
+  const result=await api('/api/notifications',{action:'load'});
+  notificationsUnavailable=!result.available;
+  notifications=result.notifications||[];
   unread=notifications.filter(n=>!n.read_at).length;
- }catch(e){notifications=[];unread=0}
+ }catch(e){notifications=[];unread=0;notificationsUnavailable=true}
 }
 async function markAllRead(){
+ if(notificationsUnavailable)return;
  try{
-  await s.rpc('mark_notifications_read',{p_ids:null});
+  const result=await api('/api/notifications',{action:'mark-read'});
+  if(!result.available){notificationsUnavailable=true;return}
   const stamp=new Date().toISOString();
   notifications=notifications.map(n=>n.read_at?n:{...n,read_at:stamp});
   unread=0;
- }catch(e){notify(e.message)}
+ }catch(e){notificationsUnavailable=true;notify(e.message)}
 }
 document.addEventListener('click',e=>{
  const p=$('#notifPanel');
@@ -690,8 +694,8 @@ if(page==='Partners'){
   draw();return;
  }
  if(page==='Notifications'){
-  v.innerHTML=`<div class="actions"><button id="markAllPage">Mark all as read</button></div>${notifications.length?`<div class="notif-page">${notifications.map(notifItem).join('')}</div>`:'<div class="card"><p class="muted">No notifications.</p></div>'}`;
-  $('#markAllPage').onclick=async()=>{await markAllRead();await render()};
+  v.innerHTML=notificationsUnavailable?notificationSetupMessage:`<div class="actions"><button id="markAllPage">Mark all as read</button></div>${notifications.length?`<div class="notif-page">${notifications.map(notifItem).join('')}</div>`:'<div class="card"><p class="muted">No notifications.</p></div>'}`;
+  const markAllPage=$('#markAllPage');if(markAllPage)markAllPage.onclick=async()=>{await markAllRead();await render()};
   return;
  }
  if(page==='My Account'){

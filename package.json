@@ -8,7 +8,7 @@
     "nodemailer": "^6.10.1"
   },
   "scripts": {
-    "check": "node --check public/app.js && node --check api/accounts.js && node --check api/moas.js && node --check api/config.js && node --check api/cron.js && node --check api/supabase.js && node --check scripts/seed-accounts.mjs",
+    "check": "node --check public/app.js && node --check api/accounts.js && node --check api/moas.js && node --check api/config.js && node --check api/cron.js && node --check api/supabase.js && node --check api/notifications.js && node --check scripts/seed-accounts.mjs",
     "seed:accounts": "node scripts/seed-accounts.mjs"
   }
 }
