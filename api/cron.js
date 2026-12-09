@@ -1,4 +1,4 @@
-import {createClient} from '@supabase/supabase-js';
+import {serverSupabase} from './supabase.js';
 import nodemailer from 'nodemailer';
 
 /* ============================================================================
@@ -18,8 +18,8 @@ export default async function handler(req,res){
  const secret=process.env.CRON_SECRET;
  if(!secret)return res.status(500).json({error:'CRON_SECRET is not configured'});
  if(req.headers.authorization!==`Bearer ${secret}`)return res.status(401).json({error:'Unauthorized'});
- if(!process.env.SUPABASE_URL||!process.env.SUPABASE_SECRET_KEY)
-   return res.status(500).json({error:'Supabase environment variables are missing'});
+ if(!process.env.SUPABASE_URL||!(process.env.SUPABASE_SECRET_KEY||process.env.SUPABASE_SERVICE_ROLE_KEY))
+   return res.status(500).json({error:'Set SUPABASE_URL and SUPABASE_SECRET_KEY (or SUPABASE_SERVICE_ROLE_KEY) in Vercel.'});
  const host=process.env.SMTP_HOST, user=process.env.SMTP_USER, pass=process.env.SMTP_PASS;
  const port=Number(process.env.SMTP_PORT||587);
  if(!host||!user||!pass||!Number.isInteger(port)||port<1)
@@ -27,7 +27,7 @@ export default async function handler(req,res){
  const secure=process.env.SMTP_SECURE?process.env.SMTP_SECURE==='true':port===465;
  const from=process.env.SMTP_FROM||user;
  const transporter=nodemailer.createTransport({host,port,secure,auth:{user,pass}});
- const s=createClient(process.env.SUPABASE_URL,process.env.SUPABASE_SECRET_KEY,{auth:{persistSession:false,autoRefreshToken:false}});
+ const s=serverSupabase();
  try{
   const sync=await s.rpc('sync_all_expiration_notifications');
   if(sync.error)throw sync.error;

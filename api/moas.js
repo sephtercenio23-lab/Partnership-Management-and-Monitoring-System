@@ -1,4 +1,4 @@
-import {createClient} from '@supabase/supabase-js';
+import {serverSupabase} from './supabase.js';
 
 /* ============================================================================
    Server-side MOA validation.
@@ -40,7 +40,7 @@ export default async function handler(req,res){
  if(req.method!=='POST')return res.status(405).json({error:'Method not allowed'});
  try{
   const token=req.headers.authorization?.match(/^Bearer (.+)$/)?.[1];if(!token)return res.status(401).json({error:'Sign in required'});
-  const s=createClient(process.env.SUPABASE_URL,process.env.SUPABASE_SECRET_KEY,{auth:{persistSession:false,autoRefreshToken:false}});
+  const s=serverSupabase();
   const {data:{user},error}=await s.auth.getUser(token);if(error||!user)return res.status(401).json({error:'Invalid session'});
   const {data:actor}=await s.from('profiles').select('*').eq('id',user.id).single();
   /* Only the Authorized Staff and the Super Admin may add or update records. */
