@@ -318,6 +318,7 @@ button.busy{display:inline-flex;align-items:center;justify-content:center;gap:8p
  .sidebar-toggle-bar{position:fixed;top:0;left:0;right:0;height:44px;display:flex;align-items:center;padding:4px 16px;background:linear-gradient(90deg,var(--heading) 0%,var(--green-dark) 100%);box-shadow:0 2px 8px rgba(27,69,87,.35);z-index:1500}
  .sidebar-toggle-bar .brand-mini{display:flex;align-items:center;gap:8px;color:#fff;font-size:13px;font-weight:600;margin-right:auto}
  .sidebar-toggle-bar .brand-mini .ico{width:20px;height:20px}
+ .sidebar-toggle-bar .brand-mini .brand-mini-logo{width:26px;height:26px;object-fit:contain;flex:none}
  #sidebarToggle{display:none}
  #sidebarToggleMobile{position:static;display:inline-flex;margin-left:auto;width:36px;height:32px;padding:0;border-radius:8px;background:rgba(255,255,255,.14);box-shadow:none}
  #sidebarToggleMobile .ico{color:#fff;width:18px;height:18px}
