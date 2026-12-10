@@ -129,6 +129,8 @@ body.sidebar-collapsed .sidebar-toggle .ico{transform:rotate(180deg)}
 /* ---------- Filters / toolbar ---------- */
 .filters{display:grid;grid-template-columns:2fr 1fr 1fr 1fr;gap:10px;margin:0 0 18px}
 .filters input,.filters select{background:#fff}
+.partners-toolbar{display:flex;gap:10px;align-items:center;margin:0 0 18px;flex-wrap:wrap}
+.partners-toolbar input{flex:1 1 280px;max-width:520px;min-width:180px;background:#fff}
 #count{font-size:12px;color:var(--muted);margin:0 0 10px}
 
 /* ---------- Tables ---------- */
@@ -384,7 +386,7 @@ button.busy{display:inline-flex;align-items:center;justify-content:center;gap:8p
 .modal-alert{background:rgba(192,57,43,.1);border:1px solid rgba(192,57,43,.25);color:var(--danger);border-radius:8px;padding:11px 13px;font-size:12.5px;margin:0 0 14px;line-height:1.6}
 
 @media print{
- .sidebar,.sidebar-toggle,.sidebar-toggle-bar,.actions,.filters,.footer,.hero,.loginform,.page-top .eyebrow{display:none!important}
+ .sidebar,.sidebar-toggle,.sidebar-toggle-bar,.actions,.filters,.partners-toolbar,.footer,.hero,.loginform,.page-top .eyebrow{display:none!important}
  body{background:#fff}
  .shell,body.sidebar-collapsed .shell{padding:0}
  .page-main{padding:0;max-width:none}
