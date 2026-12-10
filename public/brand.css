@@ -4,4 +4,5 @@
 /* Sign-in logos use the bare crest image — no white tile, border, shadow or
    padding — on both the green panel and the form column. */
 .signin-brand .logo-plain{background:none;border:0;border-radius:0;box-shadow:none;padding:0}
-.sidebar-brand .badge{width:50px;height:42px}
+/* In the navigation lockup, show the crest directly on the sidebar gradient. */
+.sidebar-brand .badge{width:50px;height:42px;background:none;padding:0;border-radius:0;box-shadow:none}
