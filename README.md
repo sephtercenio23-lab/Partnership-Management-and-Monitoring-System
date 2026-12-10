@@ -73,7 +73,7 @@ copy credentials from that repository — only its styling.
 | Rule | Where it is enforced |
 | --- | --- |
 | Only `@panpacificu.edu.ph` emails (trimmed, case-insensitive) | sign-in form, Forgot password, account forms → `api/accounts.js` |
-| Password: 8+ characters, 1 uppercase, 1 special character, with a live checklist | account creation, password reset (`api/accounts.js` re-checks) |
+| Password: 8+ characters, 1 uppercase, 1 special character, with a live checklist | account creation, reset inside **Accounts → Edit**, My Account change password (`api/accounts.js` re-checks) |
 | Sign-in shows only "Invalid email or password." | client |
 | Numbers-only fields (`inputmode="numeric"`, non-digits stripped on type/paste), letters-only names (space, hyphen, apostrophe, period), alphanumeric names and addresses | client (inline red error + red border, submit disabled) and `api/moas.js` / `api/accounts.js` |
 | MOA: title, partner, department, category, date signed required; expiration optional and never before the date signed; dates are `date` only | MOA form → `api/moas.js` → `moas_before()` trigger |
@@ -98,9 +98,10 @@ is on its way"* — it never reveals whether an email is registered. Links expir
 after one hour (Supabase default). Replace the email template under
 **Authentication → Email Templates → Reset password** to brand the message.
 Administrators can still set a temporary password immediately from
-**Accounts → Reset password**.
+**Accounts → Edit** — the *Reset password* field lives inside the edit dialog,
+together with the editable email address.
 
-Every password field in the app (sign-in, create account, reset password) has a
+Every password field in the app (sign-in, create account, edit account, My Account) has a
 show/hide **eye** button, toggled with `aria-pressed` so screen readers announce
 the state.
 

@@ -83,12 +83,38 @@ export default async function handler(req,res){
   if(profileError)throw actionableError(profileError)||profileError;
   if(!actor)return res.status(403).json({error:'No profile for this login was found by the account API. Confirm that Vercel SUPABASE_URL points to the same Supabase project as this site and that the signed-in user has a profiles row.'});
   if(!actor.active)return res.status(403).json({error:'This account is deactivated. Ask a Super Admin to reactivate it.'});
+
+  const b=typeof req.body==='string'?JSON.parse(req.body):(req.body||{});
+
+  /* Self-service (My Account): every signed-in active account — Admin, Super
+     Admin, Dean or Staff — may change its OWN name and/or password. The
+     browser only has SELECT on profiles (RLS), so the write runs here with the
+     service role, and it refuses any id other than the caller's own. */
+  if(b.action==='self'){
+    if(String(b.id||'')!==actor.id)return res.status(403).json({error:'You can only change your own account from My Account.'});
+    const name=clean(b.name), password=String(b.password||'');
+    if(!name&&!password)throw bad('Nothing to update.');
+    if(name&&!nameOk(name))throw bad('Name must contain letters only (space, hyphen, apostrophe and period are allowed).');
+    if(password&&!pwOk(password))throw bad(PW_MSG);
+    if(password){
+      const pr=await s.auth.admin.updateUserById(actor.id,{password});
+      if(pr.error)throw pr.error;
+    }
+    if(name){
+      const pr=await s.from('profiles').update({name}).eq('id',actor.id);
+      if(pr.error)throw actionableError(pr.error)||pr.error;
+    }
+    const changes=[name?'name':null,password?'password':null].filter(Boolean).join(' and ');
+    const audit=await s.from('audit_logs').insert({actor:actor.id,kind:'account',action:'self',detail:`${actor.id} (${changes})`});
+    if(audit.error)throw audit.error;
+    return res.json({ok:true});
+  }
+
   if(!['admin','super_admin'].includes(actor.role))return res.status(403).json({error:'Only an active Admin or Super Admin can manage accounts.'});
   /* The Admin can never create, edit, deactivate or assign a Super Admin. */
   const allowed=actor.role==='super_admin'?['dean','staff','admin','super_admin']:['dean','staff','admin'];
 
-  const b=typeof req.body==='string'?JSON.parse(req.body):(req.body||{});
-  let id=b.id, target=null;
+  let id=b.id, target=null, passwordChanged=false;
 
   if(b.action==='create'){
     if(b.email&&!emailOk(b.email)){
@@ -116,9 +142,15 @@ export default async function handler(req,res){
     if(id===actor.id)return res.status(403).json({error:'Use another administrator for your own account'});
     if(b.action==='edit'){
       const name=clean(b.name), role=String(b.role||'');
+      const email=String(b.email||'').trim().toLowerCase();
+      const password=String(b.password||'');
       const dept=role==='dean'?clean(b.dept):null;
       if(!name)throw bad('Enter the full name.');
       if(!nameOk(name))throw bad('Name must contain letters only (space, hyphen, apostrophe and period are allowed).');
+      if(!email)throw bad('Enter the university email.');
+      if(!emailOk(email))throw bad(EMAIL_MSG);
+      /* An empty password in the edit dialog means "keep the current one". */
+      if(password&&!pwOk(password))throw bad(PW_MSG);
       if(!ROLES.includes(role)||!allowed.includes(role))throw bad('Choose a valid role.');
       if(role==='dean'&&!dept)throw bad('Choose the department of the Dean / Department Head.');
       /* Only the Super Admin may promote someone to Super Admin. */
@@ -128,8 +160,26 @@ export default async function handler(req,res){
         if(dep.error)throw dep.error;
         if(!dep.data)throw bad('Choose a valid department.');
       }
-      const r=await s.from('profiles').update({name,role,dept,active:b.active===true}).eq('id',id);
-      if(r.error)throw r.error;
+      /* The sign-in address lives in auth.users; profiles.email is the copy the
+         Accounts page shows. Patch auth first so a duplicate address fails
+         before the profile row is touched, then keep both in sync. */
+      const authPatch={};
+      if(email!==String(target.email||'').toLowerCase())Object.assign(authPatch,{email,email_confirm:true});
+      if(password)authPatch.password=password;
+      if(Object.keys(authPatch).length){
+        const ar=await s.auth.admin.updateUserById(id,authPatch);
+        if(ar.error){
+          const m=String(ar.error.message||ar.error);
+          if(/already registered|already exists|duplicate/i.test(m))throw bad('An account with that email already exists.');
+          throw ar.error;
+        }
+      }
+      const r=await s.from('profiles').update({name,email,role,dept,active:b.active===true}).eq('id',id);
+      if(r.error){
+        if(String(r.error.code)==='23505'||/duplicate|unique/i.test(String(r.error.message)))throw bad('An account with that email already exists.');
+        throw actionableError(r.error)||r.error;
+      }
+      if(password)passwordChanged=true;
     }
     else if(b.action==='password'){
       if(target.role==='super_admin'&&actor.role!=='super_admin')return res.status(403).json({error:'Only the Super Admin can reset a Super Admin password.'});
@@ -140,7 +190,7 @@ export default async function handler(req,res){
   }
   const audit=await s.from('audit_logs').insert({actor:actor.id,kind:'account',action:b.action,detail:String(id)});
   if(audit.error)throw audit.error;
-  if(b.action==='password'){
+  if(b.action==='password'||passwordChanged){
     await notifyUsers(s,[id],{kind:'password_changed',title:'Your password was changed',
       detail:'An administrator reset your password.'});
     await notifyUsers(s,await adminRecipients(s,false),{
