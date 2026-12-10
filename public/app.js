@@ -776,7 +776,7 @@ async function view(){const v=$('#view');
   bindRows();return;
  }
 if(page==='Partners'){
-  v.innerHTML=`${edit()?'<div class="actions"><button class="primary" id="addPartner">Add partner</button></div>':''}<div class="filters"><input id="q" placeholder="Search partner" value="${esc(filter.q)}"></div><p id="count"></p><div class="table-wrap"><table><thead><tr><th>Partner</th><th>MOAs</th><th>Departments</th></tr></thead><tbody id="partnerRows"></tbody></table></div>`;
+  v.innerHTML=`<div class="partners-toolbar"><input id="q" placeholder="Search partner" value="${esc(filter.q)}">${edit()?'<button class="primary" id="addPartner">Add partner</button>':''}</div><p id="count"></p><div class="table-wrap"><table><thead><tr><th>Partner</th><th>MOAs</th><th>Departments</th></tr></thead><tbody id="partnerRows"></tbody></table></div>`;
   const draw=()=>{
    const q=filter.q.trim().toLowerCase();
    const rows=partners.filter(p=>!q||p.toLowerCase().includes(q)).map(name=>{
