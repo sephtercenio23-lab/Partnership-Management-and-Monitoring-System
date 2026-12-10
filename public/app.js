@@ -233,7 +233,6 @@ function login(){
   <div class="hero-copy"><span class="eyebrow">STRONGER CONNECTIONS</span><h1>Building<br>partnerships.<br>Creating<br>possibilities.</h1><p class="hero-lead">A dedicated space for university partnerships, agreements and monitoring.<br>MOA records. Renewal alerts. Reports.</p></div>
   <small class="hero-foot">Partnership Portal &middot; Panpacific University</small>
  </section><section class="loginform"><form id="login" novalidate>
-  <div class="card-brand">${signinLogo(CREST)}</div>
   <p class="welcome">Welcome to Panpacific University</p>
   <h1 class="signin-title">Welcome back.</h1>
   <p class="intro">Sign in to your partnership portal.</p>
