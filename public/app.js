@@ -608,6 +608,30 @@ function similarPartners(name){
   return q.includes(n)||n.includes(q)||editDistance(n,q)<=(min<5?1:2);
  }).sort((a,b)=>editDistance(n,normPartner(a))-editDistance(n,normPartner(b))).slice(0,3);
 }
+function partnerForm(){
+ dialog('Add partner',`
+  <div class="form-group">
+    <label for="newPartnerName">Partner name</label>
+    <input id="newPartnerName" name="name" type="text" required data-required="1" data-validate="text" data-rule="partner" maxlength="160" autocomplete="off" placeholder="e.g. Panpacific University">
+    <p class="form-hint">Add a partner to the directory before recording its MOA.</p>
+    <p class="field-error" hidden></p>
+  </div>
+ `,async f=>{
+  const name=clean(f.get('name'));
+  if(!name)throw Error('Enter the partner name.');
+  if(name.length>160)throw Error('Partner name is too long.');
+  if(!PARTNER_RE.test(name))throw Error('Partner name can only use letters, numbers, spaces and . , \' & ( ) / # + - .');
+  const existing=partners.find(p=>p.toLowerCase()===name.toLowerCase());
+  if(existing)throw Error(`“${existing}” is already in the partner list.`);
+  const {error}=await s.from('partners').insert({name});
+  if(error){
+   if(String(error.code)==='23505'||/duplicate key|unique|already exists/i.test(String(error.message)))throw Error('That partner is already in the list.');
+   throw error;
+  }
+  partners.push(name);
+  partners.sort((a,b)=>a.localeCompare(b,'en',{sensitivity:'base'}));
+ },{label:'Add partner'});
+}
 function recordForm(r={}){
  const isNew=!r.id;
  const deptOptions=`<option value="">Select department</option>`+departments.map(d=>`<option ${d===r.dept?'selected':''}>${esc(d)}</option>`).join('');
@@ -752,7 +776,7 @@ async function view(){const v=$('#view');
   bindRows();return;
  }
 if(page==='Partners'){
-  v.innerHTML=`<div class="filters"><input id="q" placeholder="Search partner" value="${esc(filter.q)}"></div><p id="count"></p><div class="table-wrap"><table><thead><tr><th>Partner</th><th>MOAs</th><th>Departments</th></tr></thead><tbody id="partnerRows"></tbody></table></div>`;
+  v.innerHTML=`${edit()?'<div class="actions"><button class="primary" id="addPartner">Add partner</button></div>':''}<div class="filters"><input id="q" placeholder="Search partner" value="${esc(filter.q)}"></div><p id="count"></p><div class="table-wrap"><table><thead><tr><th>Partner</th><th>MOAs</th><th>Departments</th></tr></thead><tbody id="partnerRows"></tbody></table></div>`;
   const draw=()=>{
    const q=filter.q.trim().toLowerCase();
    const rows=partners.filter(p=>!q||p.toLowerCase().includes(q)).map(name=>{
@@ -763,6 +787,7 @@ if(page==='Partners'){
    $('#partnerRows').innerHTML=rows.map(r=>`<tr><td>${esc(r.name)}</td><td>${r.total}</td><td>${esc(r.depts)}</td></tr>`).join('')||'<tr><td colspan="3">No partners found.</td></tr>';
   };
   $('#q').oninput=e=>{filter.q=e.target.value;draw()};
+  if($('#addPartner'))$('#addPartner').onclick=partnerForm;
   draw();return;
  }
  if(page==='Notifications'){
