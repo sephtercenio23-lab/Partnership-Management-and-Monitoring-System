@@ -453,7 +453,7 @@ async function render(){try{await load();await loadNotifications();app.className
   <div class="sidebar-bottom"><button type="button" class="nav-user signout" id="logout" title="Sign out"><span class="nav-avatar">${esc(initials(profile.name))}</span><span class="nav-user-text"><b class="nav-user-name">${esc(profile.name)}</b><small>${esc(roles[profile.role])}</small></span>${icon('logout','chevron')}</button></div>
  </nav>
  <button type="button" class="sidebar-toggle" id="sidebarToggle" aria-label="Collapse navigation">${icon('sidebar')}</button>
- <div class="sidebar-toggle-bar"><div class="brand-mini">${icon('award')}<span>Partnership Portal</span></div><button type="button" class="sidebar-toggle" id="sidebarToggleMobile" aria-label="Open navigation">${icon('menu')}</button></div>
+ <div class="sidebar-toggle-bar"><div class="brand-mini"><img class="brand-mini-logo" src="${CREST_LIGHT}" alt="" aria-hidden="true"><span>Partnership Portal</span></div><button type="button" class="sidebar-toggle" id="sidebarToggleMobile" aria-label="Open navigation">${icon('menu')}</button></div>
  <main class="page-main"><div class="page-top"><div><div class="eyebrow">Panpacific University partnership portal</div><h1>${page}</h1></div>
   <div class="notif-wrap">
    <button type="button" class="bell-btn" id="bell" aria-label="Notifications" aria-expanded="false">${icon('bell')}<span class="bell-count" id="bellCount" hidden>0</span></button>
