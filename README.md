@@ -16,7 +16,7 @@ Vercel + Supabase full-stack starter. Static responsive HTML/CSS/JS, Supabase Au
 Extract this ZIP. Upload the contents (not the outer directory) to a new private repository. Ensure `.gitignore` and `.env.example` are included. Do not upload actual credentials or MOA PDFs. Do not overwrite the scholarship repository.
 
 ## 3. Vercel
-Import this GitHub repository in Vercel. Set framework to Other, root to repository root, no build command, output directory `public`, and install command `npm install`. The included `vercel.json` configures static hosting and a daily notification-email cron. Add `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` (or legacy `SUPABASE_ANON_KEY`), and the server-only `SUPABASE_SECRET_KEY` (or legacy `SUPABASE_SERVICE_ROLE_KEY`) as Vercel environment variables. The server key must belong to the same Supabase project as `SUPABASE_URL` and must never be exposed in browser code. Add `CRON_SECRET`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, and `SMTP_FROM` for notification emails; use the provider's SMTP credentials and verified sender address. `SMTP_SECURE` is optional (defaults to true only on port 465). These values can be the same as the custom SMTP configuration in Supabase Auth. Deploy. Set Supabase Authentication Site URL to your deployed Vercel URL, then create test accounts and verify both password recovery and a notification email. The client loads the pinned Supabase SDK from esm.sh; internet access is required.
+Import this GitHub repository in Vercel. Set framework to Other, root to repository root, no build command, output directory `public`, and install command `npm install`. The included `vercel.json` configures static hosting and a daily notification-email cron. Add `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` (or legacy `SUPABASE_ANON_KEY`), and the server-only `SUPABASE_SECRET_KEY` (or legacy `SUPABASE_SERVICE_ROLE_KEY`) as Vercel environment variables. The server key must belong to the same Supabase project as `SUPABASE_URL` and must never be exposed in browser code. Add `CRON_SECRET`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, and `SMTP_FROM` for password resets and notification emails; use the provider's SMTP credentials and verified sender address. `SMTP_SECURE` is optional (defaults to true only on port 465). These values can be the same as the custom SMTP configuration in Supabase Auth. Deploy. Set Supabase Authentication Site URL to your deployed Vercel URL, then create test accounts and verify both password recovery and a notification email. The client loads the pinned Supabase SDK from esm.sh; internet access is required.
 
 ## 3b. One account per role
 With the server-only credentials in your environment, run:
@@ -86,43 +86,15 @@ only in the browser. Accounts still go through `api/accounts.js`.
 
 ## 5b. SMTP email setup: password reset and notifications
 
-Password-reset code emails are sent by **Supabase Auth** using the custom SMTP
-settings in the screenshot. The portal asks Supabase to send a recovery code,
-then verifies the six-digit code before allowing a password change. SMTP
-credentials are never stored in the browser. The Vercel cron sends the app's
-other notifications (MOA alerts, account/role events, and repeated failed-login
-alerts) through Nodemailer on the server. Both can use the same provider SMTP
-account, configured separately in Supabase and Vercel.
+### A. Configure password recovery
 
-### A. Configure password-reset email in Supabase
+Set **Email OTP Length** to **6** in Supabase Authentication → Providers → Email.
+The Forgot password page requests a Supabase recovery OTP through
+`/api/forgot-password`. The server sends only the digits via the Vercel SMTP
+settings below, not the Supabase reset-link template. Supabase verifies the
+code before the page accepts a new password. Allow a minute between requests.
 
-1. In your email provider, create or choose a sender mailbox and verify the
-   sender domain/address. Get its SMTP hostname, port, username, and password
-   (these are provider SMTP credentials, not your Supabase API keys).
-2. Supabase Dashboard → your project → **Authentication → Emails → SMTP
-   Settings**. Turn on **Enable custom SMTP**.
-3. Fill in **Sender email address** with the verified sender, **Sender name**
-   with `Panpacific University Partnership Portal`, then enter the provider's
-   **Host**, **Port**, **Username**, and **Password**. Use the TLS mode/port
-   specified by the provider (commonly port 587 with STARTTLS or 465 with TLS).
-   Save the settings. The UI shown in the attached screenshot is this page.
-4. Go to **Authentication → URL Configuration**. Set **Site URL** to the exact
-   deployed Vercel origin, for example `https://your-project.vercel.app`, and
-   add that origin under **Redirect URLs**. Add a localhost URL only if you
-   actually use a local development server.
-5. Under **Authentication → Email Templates → Reset password**, change the
-   template to display the OTP token, `{{ .Token }}`, instead of linking to
-   `{{ .ConfirmationURL }}`. Example body: `<p>Your password reset code is <strong>{{ .Token }}</strong>. Enter it in the portal to continue.</p>`. Keep the template type as the password-reset/recovery email. Make sure the Auth email
-   OTP length is set to **6** if your project exposes that setting; Supabase's
-   usual default is six digits. The code expiry follows your Auth OTP expiry
-   setting.
-6. Test from the portal sign-in screen → **Forgot password?**. Submit your
-   university email, enter the six-digit code from the email, then enter and
-   confirm the new password. The portal gives the same initial confirmation
-   whether or not an account exists. Check spam and Supabase Auth logs if no
-   email arrives.
-
-### B. Configure notification SMTP in Vercel
+### B. Configure SMTP in Vercel for password resets and notifications
 
 1. In Vercel, open the portal project → **Settings → Environment Variables**.
    Add these variables for the Production environment (add Preview too only if
@@ -186,8 +158,7 @@ RPC helpers (`log_login()`, `sync_notifications()`, `mark_notifications_read()`,
 expiration date stays Active until it is marked Inactive.
 
 ## 7. Test before using real data
-Run `npm run check` for JavaScript syntax. Verify login, account deactivation, access restrictions using direct REST calls, all roles, file upload/download, renewal history, report export, archiving, date boundaries (expiry today remains active), a record with no expiration date (stays Active until marked Inactive), the forgot-password dialog and password-recovery form on 360 / 390 / 768 / 820 / 1024 / 1440 px widths, and that no page scrolls horizontally at 360 / 768 / 1024 / 1440 px. The partner dropdown reads `partners`; if that table is missing the form still lists the names already stored on MOA records. Review RLS and serverless account endpoint with your adviser. JavaScript syntax was checked during packaging; database execution, Vercel deployment and browser integration were not tested here. Account management changes name/role/status and resets password; email changes are not implemented. Departments can be added, not renamed/deleted. Account actions and audit writes are separate requests; production requires transactional/reconciliation controls, rate limiting and operational monitoring. Report logging covers CSV and print actions, not merely opening the report page. Storage can retain orphaned uploads if a record save fails. Notifications are generated by database triggers/RPC and emailed by
+Run `npm run check` for JavaScript syntax. Verify login, account deactivation, access restrictions using direct REST calls, all roles, file upload/download, renewal history, report export, archiving, date boundaries (expiry today remains active), a record with no expiration date (stays Active until marked Inactive), the forgot-password page and code verification form on 360 / 390 / 768 / 820 / 1024 / 1440 px widths, and that no page scrolls horizontally at 360 / 768 / 1024 / 1440 px. The partner dropdown reads `partners`; if that table is missing the form still lists the names already stored on MOA records. Review RLS and serverless account endpoint with your adviser. JavaScript syntax was checked during packaging; database execution, Vercel deployment and browser integration were not tested here. Account management changes name/role/status and resets password; email changes are not implemented. Departments can be added, not renamed/deleted. Account actions and audit writes are separate requests; production requires transactional/reconciliation controls, rate limiting and operational monitoring. Report logging covers CSV and print actions, not merely opening the report page. Storage can retain orphaned uploads if a record save fails. Notifications are generated by database triggers/RPC and emailed by
 `api/cron.js` through the configured SMTP server; without the SMTP environment
 variables the portal bell still works but no notification email is sent. The
-forgot-password link uses Supabase Auth's separately configured custom SMTP and
-lands on the app's password-update form. The project is a functional implementation starter, not a security-certified production system. Back up data and obtain university approval before storing confidential agreements.
+forgot-password page also requires Vercel SMTP to send recovery codes. The project is a functional implementation starter, not a security-certified production system. Back up data and obtain university approval before storing confidential agreements.
