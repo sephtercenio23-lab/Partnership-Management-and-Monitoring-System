@@ -63,6 +63,7 @@ create table if not exists public.moas(
   expiry date,
   archived boolean not null default false,
   file_path text,
+  file_name text,
   history jsonb not null default '[]',
   marked_inactive boolean not null default false
 );
@@ -74,6 +75,9 @@ alter table public.moas add column if not exists title text not null default '';
 alter table public.moas add column if not exists marked_inactive boolean not null default false;
 alter table public.moas add column if not exists inactive_reason text;
 alter table public.moas add column if not exists inactive_date date;
+alter table public.moas add column if not exists file_name text;
+update public.moas set file_name=regexp_replace(file_path,'^.*/','')
+ where file_name is null and file_path is not null;
 update public.moas set title=name where title is null or length(trim(title))=0;
 
 -- profiles.dept: the column the notification functions depend on ------------

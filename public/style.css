@@ -18,6 +18,14 @@
   --danger:#c0392b;
   --radius:10px;
 
+  /* Dashboard stat-card accent tokens */
+  --stat-total:#1E3A8A;
+  --stat-active:#2E7D32;
+  --stat-inactive:#C0392B;
+  --stat-local:#0EA5E9;
+  --stat-international:#7C3AED;
+  --stat-expiring:#F59E0B;
+
   /* Aliases kept so the app shell markup stays readable */
   --navy:var(--heading);
   --blue:var(--green);
@@ -118,13 +126,21 @@ body.sidebar-collapsed .sidebar-toggle .ico{transform:rotate(180deg)}
 
 /* ---------- Cards & stats ---------- */
 .card{background:var(--card);border-radius:var(--radius);border:1px solid var(--border);box-shadow:0 2px 14px rgba(27,69,87,.06);padding:20px;margin-bottom:18px}
-.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:16px;margin-bottom:26px}
-.stats .card{padding:18px 20px;border-top:4px solid var(--green);margin:0}
-.stats .card:nth-child(2){border-top-color:#2e8b46}
-.stats .card:nth-child(3){border-top-color:var(--danger)}
-.stats .card:nth-child(4){border-top-color:var(--accent)}
+/* Three cards on each row at desktop and tablet widths; one column on phones.
+   Each accent is assigned through a design token, never an nth-child colour. */
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-bottom:0}
+.stats .card{padding:18px 20px;border-top:4px solid var(--stat-accent,var(--stat-total));margin:0;min-width:0}
+.stats .stat-total{--stat-accent:var(--stat-total)}
+.stats .stat-active{--stat-accent:var(--stat-active)}
+.stats .stat-inactive{--stat-accent:var(--stat-inactive)}
+.stats .stat-local{--stat-accent:var(--stat-local)}
+.stats .stat-international{--stat-accent:var(--stat-international)}
+.stats .stat-expiring{--stat-accent:var(--stat-expiring)}
 .stats .card small{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);font-weight:600;display:block}
 .stats .card h1{font-size:30px;font-weight:700;color:var(--heading);margin:8px 0 0;line-height:1.2}
+/* The same vertical rhythm separates every dashboard section. */
+.dashboard-section{margin-top:36px}
+.dashboard-section:first-of-type{margin-top:36px}
 
 /* ---------- Filters / toolbar ---------- */
 .filters{display:grid;grid-template-columns:2fr 1fr 1fr 1fr;gap:10px;margin:0 0 18px}
@@ -194,6 +210,15 @@ input.invalid:focus,select.invalid:focus{box-shadow:0 0 0 3px rgba(192,57,43,.2)
 .detail-grid p span{color:var(--muted);font-size:12.5px;flex:none}
 .detail-grid p b{text-align:right;margin-left:auto;overflow-wrap:anywhere;min-width:0}
 .pill.manual{background:rgba(27,69,87,.12);color:var(--heading)}
+
+/* ---------- Signed MOA copy in the View modal ---------- */
+.signed-file{margin-top:18px;padding:16px;border:1px solid var(--border);border-radius:var(--radius);background:#fff}
+.signed-file h3{margin:0 0 10px}
+.file-name{margin:0;color:var(--heading);font-size:13px;overflow-wrap:anywhere}
+.file-actions{display:flex;gap:10px;flex-wrap:wrap;margin:12px 0}
+.file-actions .btn{display:inline-flex;align-items:center;justify-content:center;min-height:38px;padding:8px 14px;font-size:13px}
+.btn[aria-disabled="true"]{pointer-events:none;opacity:.55}
+.pdf-frame{display:block;width:100%;height:min(58vh,520px);min-height:260px;border:1.5px solid var(--border);border-radius:8px;background:var(--bg)}
 
 /* ---------- Password checklist ---------- */
 .pw-checklist{list-style:none;display:flex;flex-wrap:wrap;gap:6px 16px;margin:8px 0 0;padding:0}
@@ -329,7 +354,6 @@ button.busy{display:inline-flex;align-items:center;justify-content:center;gap:8p
  #sidebarToggleMobile .ico{color:#fff;width:18px;height:18px}
  .sidebar-mobile-close{display:block;position:absolute;top:16px;right:16px;border:0;background:transparent;color:#fff;font-size:24px;cursor:pointer;padding:4px}
  .sidebar-mobile-close .ico{width:22px;height:22px}
- .stats{grid-template-columns:1fr 1fr}
  .filters{grid-template-columns:1fr 1fr}
  .page-main{padding:24px 16px 32px}
  .page-top h1{font-size:22px}
@@ -369,7 +393,7 @@ button.busy{display:inline-flex;align-items:center;justify-content:center;gap:8p
 }
 @media(max-width:600px){
  .toast,#toast{bottom:14px;width:calc(100vw - 24px)}
- .stats,.filters{grid-template-columns:1fr}
+ .filters{grid-template-columns:1fr}
  dialog{max-width:100%;max-height:92vh;border-radius:16px 16px 0 0}
  .modal-overlay{padding:12px}
  .modal-card{border-radius:14px;max-height:calc(100vh - 24px);max-height:calc(100dvh - 24px)}
@@ -450,4 +474,6 @@ button.busy{display:inline-flex;align-items:center;justify-content:center;gap:8p
 .notif-page .notif-item.unread{border-left:4px solid var(--green)}
 .notif-page .notif-item b{font-size:13px}
 .notif-page .notif-item p{font-size:13px;color:var(--text)}
+/* Phones: the six stat cards stack one per row. */
+@media(max-width:640px){.stats{grid-template-columns:1fr}}
 @media(max-width:640px){.notif-panel{position:fixed;top:54px;right:12px;left:12px;width:auto}}

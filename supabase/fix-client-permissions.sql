@@ -67,7 +67,7 @@ begin
     grant insert on public.departments to authenticated;
   end if;
   if to_regclass('public.partners') is not null then
-    grant insert on public.partners to authenticated;
+    grant insert, update on public.partners to authenticated;
   end if;
   if to_regclass('public.settings') is not null then
     grant update on public.settings to authenticated;

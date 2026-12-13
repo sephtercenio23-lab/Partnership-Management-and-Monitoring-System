@@ -74,6 +74,7 @@ create table if not exists public.moas(
   expiry date,
   archived boolean not null default false,
   file_path text,
+  file_name text,
   history jsonb not null default '[]',
   marked_inactive boolean not null default false
 );
@@ -86,6 +87,13 @@ alter table public.moas add column if not exists marked_inactive boolean not nul
 alter table public.moas add column if not exists title text not null default '';
 alter table public.moas add column if not exists inactive_reason text;
 alter table public.moas add column if not exists inactive_date date;
+-- Display name for the private signed-copy object.
+alter table public.moas add column if not exists file_name text;
+update public.moas set file_name=regexp_replace(file_path,'^.*/','')
+ where file_name is null and file_path is not null;
+alter table public.moas drop constraint if exists moas_file_name_check;
+alter table public.moas add constraint moas_file_name_check
+  check(file_name is null or (length(btrim(file_name)) between 1 and 255 and lower(file_name) like '%.pdf'));
 update public.moas set title=name where title is null or length(trim(title))=0;
 alter table public.moas alter column title set not null;
 alter table public.moas drop constraint if exists moas_title_check;
@@ -110,6 +118,19 @@ create table if not exists public.partners(
 insert into public.partners(name)
 select distinct trim(name) from public.moas where length(trim(name))>0
 on conflict (name) do nothing;
+
+-- Reject partner names that differ only by case or surrounding spaces.
+do $$
+begin
+  if not exists(
+    select 1 from public.partners
+     group by lower(btrim(name))
+    having count(*)>1
+  ) then
+    create unique index if not exists partners_name_ci_idx
+      on public.partners(lower(btrim(name)));
+  end if;
+end $$;
 
 
 create index if not exists moas_dept_idx on public.moas(dept);
@@ -160,6 +181,54 @@ language sql stable security definer set search_path='' as $$
   select role from public.profiles where id=auth.uid() and active
 $$;
 
+/* Rename a partner and all of its MOAs atomically. This keeps department links
+   and every other MOA column intact, and checks the role in the database. */
+create or replace function public.rename_partner(p_old_name text,p_new_name text)
+returns void
+language plpgsql security definer set search_path='' as $fn$
+declare
+  v_old text := btrim(coalesce(p_old_name,''));
+  v_new text := btrim(coalesce(p_new_name,''));
+  v_role text;
+begin
+  select role into v_role
+    from public.profiles
+   where id=auth.uid() and active;
+  if coalesce(v_role,'') not in ('staff','super_admin') then
+    raise exception 'Forbidden';
+  end if;
+  if v_old='' or v_new='' then
+    raise exception 'Enter the partner name.';
+  end if;
+  if length(v_new)>160 then
+    raise exception 'Partner name is too long.';
+  end if;
+  if v_new !~ $re$^[A-Za-zÀ-ÖØ-öø-ÿ0-9][A-Za-zÀ-ÖØ-öø-ÿ0-9 .,'&()/#+-]*$$re$ then
+    raise exception 'Partner name contains unsupported characters.';
+  end if;
+  if not exists(select 1 from public.partners where name=v_old)
+     and not exists(select 1 from public.moas where name=v_old) then
+    raise exception 'Partner not found.';
+  end if;
+  if exists(
+    select 1 from public.partners
+     where lower(btrim(name))=lower(v_new) and name<>v_old
+  ) then
+    raise exception 'That partner name already exists.';
+  end if;
+  if v_old<>v_new then
+    if exists(select 1 from public.partners where name=v_old) then
+      update public.partners set name=v_new where name=v_old;
+    else
+      insert into public.partners(name) values(v_new)
+      on conflict (name) do nothing;
+    end if;
+    update public.moas set name=v_new where name=v_old;
+  end if;
+  insert into public.audit_logs(actor,action,kind,detail)
+  values(auth.uid(),'Rename','partner',v_old||' -> '||v_new);
+end $fn$;
+
 create or replace function public.moa_before() returns trigger
 language plpgsql set search_path='' as $$
 begin
@@ -201,6 +270,18 @@ language plpgsql security definer set search_path='' as $$
 begin
   insert into public.partners(name) values (trim(new.name))
   on conflict (name) do nothing;
+  return new;
+end $$;
+
+/* A direct partner rename must not orphan the MOAs that store the old name.
+   The rename_partner() RPC relies on this too. */
+create or replace function public.partner_after_rename()
+returns trigger
+language plpgsql security definer set search_path='' as $$
+begin
+  if old.name is distinct from new.name then
+    update public.moas set name=new.name where name=old.name;
+  end if;
   return new;
 end $$;
 
@@ -463,6 +544,11 @@ drop policy if exists partner_add on public.partners;
 create policy partner_add on public.partners for insert to authenticated
   with check (public.my_role() in ('staff','super_admin'));
 
+drop policy if exists partner_edit on public.partners;
+create policy partner_edit on public.partners for update to authenticated
+  using (public.my_role() in ('staff','super_admin'))
+  with check (public.my_role() in ('staff','super_admin'));
+
 drop policy if exists dept_read on public.departments;
 create policy dept_read on public.departments for select to authenticated
   using (public.my_role() in ('dean','staff','super_admin','admin'));
@@ -524,6 +610,10 @@ drop trigger if exists moa_partner_insert on public.moas;
 create trigger moa_partner_insert after insert or update of name on public.moas
   for each row execute function public.moa_after();
 
+drop trigger if exists partner_rename_moas on public.partners;
+create trigger partner_rename_moas after update of name on public.partners
+  for each row execute function public.partner_after_rename();
+
 drop trigger if exists settings_audit on public.settings;
 create trigger settings_audit after update on public.settings
   for each row execute function public.audit_change();
@@ -544,7 +634,10 @@ create trigger profile_notify after insert or update on public.profiles
 -- 5. Storage (private bucket for signed MOA PDFs) -----------------------------
 insert into storage.buckets(id,name,public,file_size_limit,allowed_mime_types)
 values('moa-documents','moa-documents',false,10485760,array['application/pdf'])
-on conflict (id) do nothing;
+on conflict (id) do update
+  set public=false,
+      file_size_limit=10485760,
+      allowed_mime_types=array['application/pdf'];
 
 drop policy if exists file_read on storage.objects;
 create policy file_read on storage.objects for select to authenticated
@@ -553,6 +646,15 @@ create policy file_read on storage.objects for select to authenticated
 drop policy if exists file_add on storage.objects;
 create policy file_add on storage.objects for insert to authenticated
   with check (bucket_id='moa-documents' and public.my_role() in ('staff','super_admin'));
+
+drop policy if exists file_replace on storage.objects;
+create policy file_replace on storage.objects for update to authenticated
+  using (bucket_id='moa-documents' and public.my_role() in ('staff','super_admin'))
+  with check (bucket_id='moa-documents' and public.my_role() in ('staff','super_admin'));
+
+drop policy if exists file_remove on storage.objects;
+create policy file_remove on storage.objects for delete to authenticated
+  using (bucket_id='moa-documents' and public.my_role() in ('staff','super_admin'));
 
 -- 6. Status view -------------------------------------------------------------
 -- Status/alerts are evaluated against the current Manila date on every read,
@@ -585,7 +687,8 @@ grant select on public.profiles, public.departments, public.settings,
                 public.notifications to authenticated;
 grant select on public.moa_status to authenticated;
 grant insert, update on public.moas to authenticated;
-grant insert on public.departments, public.partners to authenticated;
+grant insert on public.departments to authenticated;
+grant insert, update on public.partners to authenticated;
 grant update on public.settings to authenticated;
 grant usage, select on all sequences in schema public to authenticated;
 
@@ -616,6 +719,9 @@ revoke all on function public.log_login() from public, anon;
 grant execute on function public.my_role() to authenticated;
 grant execute on function public.log_report() to authenticated;
 grant execute on function public.log_login() to authenticated;
+
+revoke all on function public.rename_partner(text,text) from public, anon, service_role;
+grant execute on function public.rename_partner(text,text) to authenticated;
 
 revoke all on function public.notify_user(uuid,text,text,text,bigint,text) from public, anon, authenticated;
 revoke all on function public.notify_role(text[],text,text,text,bigint,text) from public, anon, authenticated;
