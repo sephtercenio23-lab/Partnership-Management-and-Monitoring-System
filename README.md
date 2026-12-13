@@ -86,10 +86,11 @@ only in the browser. Accounts still go through `api/accounts.js`.
 
 ## 5b. SMTP email setup: password reset and notifications
 
-Password-reset messages are sent by **Supabase Auth** using the custom SMTP
-settings in the screenshot. The app does not send reset links itself or store
-SMTP credentials in the browser. The Vercel cron sends the app's other
-notifications (MOA alerts, account/role events, and repeated failed-login
+Password-reset code emails are sent by **Supabase Auth** using the custom SMTP
+settings in the screenshot. The portal asks Supabase to send a recovery code,
+then verifies the six-digit code before allowing a password change. SMTP
+credentials are never stored in the browser. The Vercel cron sends the app's
+other notifications (MOA alerts, account/role events, and repeated failed-login
 alerts) through Nodemailer on the server. Both can use the same provider SMTP
 account, configured separately in Supabase and Vercel.
 
@@ -109,14 +110,17 @@ account, configured separately in Supabase and Vercel.
    deployed Vercel origin, for example `https://your-project.vercel.app`, and
    add that origin under **Redirect URLs**. Add a localhost URL only if you
    actually use a local development server.
-5. Under **Authentication → Email Templates → Reset password**, keep the
-   Supabase recovery confirmation link (`{{ .ConfirmationURL }}`) in the
-   message. You can edit the wording/branding, but do not remove the link.
-6. Test from the portal sign-in screen → **Forgot password?**. Submit an
-   existing university email, open the email, follow the link, set and confirm
-   a new password on the recovery page, then sign in with it. The portal gives
-   the same confirmation whether or not an account exists. Check spam and the
-   Supabase Auth logs if nothing arrives.
+5. Under **Authentication → Email Templates → Reset password**, change the
+   template to display the OTP token, `{{ .Token }}`, instead of linking to
+   `{{ .ConfirmationURL }}`. Example body: `<p>Your password reset code is <strong>{{ .Token }}</strong>. Enter it in the portal to continue.</p>`. Keep the template type as the password-reset/recovery email. Make sure the Auth email
+   OTP length is set to **6** if your project exposes that setting; Supabase's
+   usual default is six digits. The code expiry follows your Auth OTP expiry
+   setting.
+6. Test from the portal sign-in screen → **Forgot password?**. Submit your
+   university email, enter the six-digit code from the email, then enter and
+   confirm the new password. The portal gives the same initial confirmation
+   whether or not an account exists. Check spam and Supabase Auth logs if no
+   email arrives.
 
 ### B. Configure notification SMTP in Vercel
 
@@ -150,10 +154,10 @@ account, configured separately in Supabase and Vercel.
    `skipped` counts. If delivery fails, confirm the sender is verified and
    review the SMTP error in the function logs.
 
-The Forgot password link is deliberately generic so it does not disclose
-whether an email is registered. Recovery links use Supabase's configured
-expiry (typically one hour). Administrators can still set a temporary password
-immediately from **Accounts → Edit**.
+The Forgot password flow is deliberately generic so its initial response does
+not disclose whether an email is registered. Recovery codes expire according to
+Supabase's configured OTP expiry. Administrators can still set a temporary
+password immediately from **Accounts → Edit**.
 
 Every password field in the app (sign-in, create account, edit account, My Account) has a
 show/hide **eye** button, toggled with `aria-pressed` so screen readers announce
