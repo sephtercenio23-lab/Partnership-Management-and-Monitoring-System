@@ -4,7 +4,7 @@ injectSpeedInsights();
 const $=s=>document.querySelector(s), app=$('#app'), modalEl=$('#modal');
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const roles={dean:'Dean / Department Head',staff:'Partnership Office Director / Authorized Staff',admin:'Admin',super_admin:'Super Admin'};
-let s,profile,records=[],departments=[],partners=[],days=30,page='Dashboard',filter={q:'',dept:'',category:'',status:''},me=null,notifications=[],unread=0;
+let cfg,s,profile,records=[],departments=[],partners=[],days=30,page='Dashboard',filter={q:'',dept:'',category:'',status:''},me=null,notifications=[],unread=0;
 const edit=()=>['staff','super_admin'].includes(profile.role), accounts=()=>['admin','super_admin'].includes(profile.role), superUser=()=>profile.role==='super_admin';
 const LOGO='pu-logo.png';
 const CREST='pu-crest.png';
@@ -209,7 +209,6 @@ function openModal(html){
 function closeModal(){
   if(!modalEl||!modalOpen)return;
   modalOpen=false;
-  if(modalEl.dataset.recoveryCleanup==='signout'){delete modalEl.dataset.recoveryCleanup;s.auth.signOut().catch(()=>{})}
   modalEl.classList.remove('open');
   modalEl.hidden=true;
   modalEl.innerHTML='';
@@ -271,29 +270,46 @@ function login(){
   }
  };
  wirePasswordToggles(f);
- $('#forgot').onclick=()=>forgotDialog(String(new FormData(f).get('email')||'').trim()||savedEmail);
+ $('#forgot').onclick=()=>{
+  history.pushState(null,'','?forgot-password');
+  forgotPage($('#loginEmail').value.trim()||savedEmail);
+ };
 }
-/* Password reset uses Supabase Auth recovery OTPs (six digits by default).
-   The email template must render {{ .Token }} for users to enter the code here.
-   Initial/resend replies stay generic to avoid disclosing account existence. */
-function forgotDialog(email=''){
+window.addEventListener('popstate',()=>{
+ if($('#login')||$('#forgotPage'))start();
+});
+async function requestResetCode(email){
+ const response=await fetch('/api/forgot-password',{
+  method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email})
+ });
+ if(!response.ok)throw Error('Could not send the reset code. Please try again later.');
+}
+function forgotPage(email=''){
+ // A recovery session must not become the portal login on refresh or in another tab.
+ const {auth}=createClient(cfg.url,cfg.key,{auth:{persistSession:false,autoRefreshToken:false,detectSessionInUrl:false,storageKey:'pu.recovery'}});
+ app.className='';
+ app.innerHTML=`<div class="login" id="forgotPage"><section class="hero">
+  <div class="hero-brand">${signinLogo(CREST_LIGHT,'on-dark')}</div>
+  <div class="hero-copy"><span class="eyebrow">ACCOUNT SECURITY</span><h1>Forgot your<br>password?</h1><p class="hero-lead">Verify your university email to choose a new password.</p></div>
+  <small class="hero-foot">Partnership Portal &middot; Panpacific University</small>
+ </section><section class="loginform"><div id="resetStep"></div>
+  <p class="legal"><button type="button" class="linklike" id="backToLogin">Back to sign in</button></p>
+ </section></div>`;
+ const step=$('#resetStep');
+ const back=()=>{history.replaceState(null,'',location.pathname);login()};
+ $('#backToLogin').onclick=()=>{auth.signOut({scope:'local'}).catch(()=>{});back()};
  const setStep=html=>{
-  const card=modalEl.querySelector('.modal-card');
-  if(card){
-   card.innerHTML=html;
-   const first=card.querySelector('input:not([type="hidden"]):not([disabled])');
-   if(first)setTimeout(()=>{try{first.focus({preventScroll:true})}catch(e){}},0);
-  }
-  attachValidation(modalEl);
+  step.innerHTML=html;
+  attachValidation(step);
+  step.querySelector('input').focus();
  };
  const showEmailStep=(value='')=>{
-  setStep(`<form id="forgotForm" novalidate><h2 id="modalTitle">Reset your password</h2>
-   <p class="modal-text">Enter your university email. If an account exists for it, we will send a six-digit reset code.</p>
-   <div class="modal-alert" id="forgotAlert" hidden></div>
+  setStep(`<form id="forgotForm" novalidate><h1 class="signin-title">Reset your password</h1>
+   <p class="notice">Enter your university email. If an account exists for it, we will send a six-digit reset code.</p>
+   <div role="alert" class="modal-alert" id="forgotAlert" hidden></div>
    <div class="form-group"><label for="forgotEmail">University Email</label><input id="forgotEmail" name="email" type="email" inputmode="email" required data-required="1" data-validate="email" data-msg-required="Enter your university email." autocomplete="username" autocapitalize="none" spellcheck="false" value="${esc(value)}" placeholder="you@panpacificu.edu.ph"><p class="field-error" hidden></p></div>
-   <div class="modal-actions"><button type="button" id="close">Close</button><button type="submit" class="primary">Send reset code</button></div>
+   <div class="modal-actions"><button type="submit" class="primary">Send reset code</button></div>
   </form>`);
-  $('#close').onclick=()=>closeModal();
   const form=$('#forgotForm');
   form.onsubmit=async e=>{
    e.preventDefault();
@@ -303,19 +319,20 @@ function forgotDialog(email=''){
    form.dataset.busy='1';
    const btn=form.querySelector('button[type="submit"]'),restore=busy(btn,'Sending...');
    try{
-    const {error}=await s.auth.resetPasswordForEmail(addr);
-    if(error)throw error;
+    await requestResetCode(addr);
+    if(!btn.isConnected)return;
     showCodeStep(addr);
    }catch(err){
+    if(!btn.isConnected)return;
     const alertBox=$('#forgotAlert');alertBox.hidden=false;
     alertBox.textContent=/rate|too many/i.test(err.message)?'Too many attempts. Please wait a minute and try again.':(err.message||'Could not send the reset code.');
    }finally{delete form.dataset.busy;if(btn.isConnected)restore()}
   };
  };
  const showCodeStep=addr=>{
-  setStep(`<form id="forgotCodeForm" novalidate><h2 id="modalTitle">Enter your reset code</h2>
-   <p class="modal-text">If an account exists for <b>${esc(addr)}</b>, we sent a six-digit code. Enter it below to continue.</p>
-   <div class="modal-alert" id="forgotCodeAlert" hidden></div>
+  setStep(`<form id="forgotCodeForm" novalidate><h1 class="signin-title">Enter your reset code</h1>
+   <p class="notice">If an account exists for <b>${esc(addr)}</b>, we sent a six-digit code. Enter it below to continue.</p>
+   <div role="alert" class="modal-alert" id="forgotCodeAlert" hidden></div>
    <div class="form-group"><label for="resetCode">Six-digit code</label><input id="resetCode" name="token" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required data-required="1" data-validate="required" data-rule="digits" data-msg-required="Enter the six-digit code." placeholder="000000"><p class="field-error" hidden></p></div>
    <div class="modal-actions"><button type="button" id="changeEmail">Change email</button><button type="button" id="resendCode">Resend code</button><button type="submit" class="primary">Verify code</button></div>
   </form>`);
@@ -323,11 +340,12 @@ function forgotDialog(email=''){
   $('#resendCode').onclick=async()=>{
    const btn=$('#resendCode'),restore=busy(btn,'Sending...');
    try{
-    const {error}=await s.auth.resetPasswordForEmail(addr);
-    if(error)throw error;
+    await requestResetCode(addr);
+    if(!btn.isConnected)return;
     const alertBox=$('#forgotCodeAlert');alertBox.hidden=false;
-    alertBox.textContent='If an account exists, a new code has been sent. Use the most recent code.';
+    alertBox.textContent='Use the latest code in your inbox. Allow a minute between requests.';
    }catch(err){
+    if(!btn.isConnected)return;
     const alertBox=$('#forgotCodeAlert');alertBox.hidden=false;
     alertBox.textContent=/rate|too many/i.test(err.message)?'Too many attempts. Wait before requesting another code.':(err.message||'Could not resend the code.');
    }finally{restore()}
@@ -343,26 +361,26 @@ function forgotDialog(email=''){
    form.dataset.busy='1';
    const btn=form.querySelector('button[type="submit"]'),restore=busy(btn,'Checking...');
    try{
-    const {error}=await s.auth.verifyOtp({email:addr,token,type:'recovery'});
-    if(error)throw error;
+    const {data,error}=await auth.verifyOtp({email:addr,token,type:'recovery'});
+    if(error||!data.session)throw error||Error('Verification failed');
+    if(!form.isConnected){await auth.signOut({scope:'local'});return}
     showPasswordStep(addr);
    }catch(err){
+    if(!btn.isConnected)return;
     const alertBox=$('#forgotCodeAlert');alertBox.hidden=false;
     alertBox.textContent=/rate|too many/i.test(err.message)?'Too many attempts. Wait a minute and try again.':'That code is incorrect or expired. Check it, request a new code if needed, and try again.';
    }finally{delete form.dataset.busy;if(btn.isConnected)restore()}
   };
  };
  const showPasswordStep=addr=>{
-  modalEl.dataset.recoveryCleanup='signout';
-  setStep(`<form id="forgotPasswordForm" novalidate><h2 id="modalTitle">Choose a new password</h2>
-   <p class="modal-text">The code was verified for <b>${esc(addr)}</b>. Enter and confirm your new password.</p>
-   <div class="modal-alert" id="forgotPasswordAlert" hidden></div>
+  setStep(`<form id="forgotPasswordForm" novalidate><h1 class="signin-title">Choose a new password</h1>
+   <p class="notice">The code was verified for <b>${esc(addr)}</b>. Enter and confirm your new password.</p>
+   <div role="alert" class="modal-alert" id="forgotPasswordAlert" hidden></div>
    ${pwField('forgotNewPassword','password',{label:'New password',autocomplete:'new-password',placeholder:'Enter a new password',rules:true,msgRequired:'Enter your new password.'})}
    ${pwField('forgotConfirmPassword','confirmPassword',{label:'Confirm new password',autocomplete:'new-password',placeholder:'Enter the password again',rules:true,msgRequired:'Confirm your new password.'})}
-   <div class="modal-actions"><button type="button" id="close">Cancel</button><button type="submit" class="primary">Save new password</button></div>
+   <div class="modal-actions"><button type="submit" class="primary">Save new password</button></div>
   </form>`);
-  $('#close').onclick=()=>{delete modalEl.dataset.recoveryCleanup;s.auth.signOut().catch(()=>{}).finally(closeModal)};
-  wirePasswordToggles(modalEl);
+  wirePasswordToggles(step);
   const form=$('#forgotPasswordForm');
   form.onsubmit=async e=>{
    e.preventDefault();
@@ -372,60 +390,28 @@ function forgotDialog(email=''){
    form.dataset.busy='1';
    const btn=form.querySelector('button[type="submit"]'),restore=busy(btn,'Saving...');
    try{
-    const {error}=await s.auth.updateUser({password});
+    const {error}=await auth.updateUser({password});
     if(error)throw error;
-    delete modalEl.dataset.recoveryCleanup;
-    await s.auth.signOut();closeModal();notify('Password updated. Sign in with your new password.');
+    await auth.signOut();
+    if(!form.isConnected)return;
+    back();notify('Password updated. Sign in with your new password.');
    }catch(err){
+    if(!btn.isConnected)return;
     const alertBox=$('#forgotPasswordAlert');alertBox.hidden=false;alertBox.textContent=err.message||'Could not update your password. Request a new reset code and try again.';
    }finally{delete form.dataset.busy;if(btn.isConnected)restore()}
   };
  };
- openModal('');
  showEmailStep(email);
 }
 async function signOut(){try{await s.auth.signOut()}catch(e){}records=[];notifications=[];unread=0;notifUnavailable=false;profile=null;me=null;document.body.classList.remove('open','sidebar-collapsed');login()}
 
-function recoveryPage(){
- app.className='';
- app.innerHTML=`<div class="login"><section class="hero">
-  <div class="hero-brand">${signinLogo(CREST_LIGHT,'on-dark')}</div>
-  <div class="hero-copy"><span class="eyebrow">ACCOUNT SECURITY</span><h1>Choose a<br>new password.</h1><p class="hero-lead">Create a new password to finish recovering your Partnership Portal account.</p></div>
-  <small class="hero-foot">Partnership Portal &middot; Panpacific University</small>
- </section><section class="loginform"><form id="recoveryForm" novalidate>
-  <p class="welcome">Password recovery</p><h1 class="signin-title">Set a new password.</h1>
-  <p class="intro">Use at least 8 characters, including one uppercase letter and one special character.</p>
-  <div class="modal-alert" id="recoveryAlert" hidden></div>
-  ${pwField('recoveryPassword','password',{label:'New password',autocomplete:'new-password',placeholder:'Enter a new password',rules:true,msgRequired:'Enter your new password.'})}
-  ${pwField('recoveryConfirm','confirmPassword',{label:'Confirm new password',autocomplete:'new-password',placeholder:'Enter the password again',rules:true,msgRequired:'Confirm your new password.'})}
-  <button type="submit" class="primary">Save new password</button>
-  <p class="legal"><button type="button" class="linklike" id="recoveryBack">Back to sign in</button></p>
- </form></section></div>`;
- const form=$('#recoveryForm'),alertBox=$('#recoveryAlert');
- attachValidation(form);wirePasswordToggles(form);
- $('#recoveryBack').onclick=async()=>{await s.auth.signOut();history.replaceState(null,'',location.pathname);login()};
- form.onsubmit=async e=>{
-  e.preventDefault();
-  if(form.dataset.busy==='1'||!checkForm(form))return;
-  const password=new FormData(form).get('password'),confirm=new FormData(form).get('confirmPassword');
-  if(password!==confirm){alertBox.hidden=false;alertBox.textContent='The passwords do not match.';return}
-  form.dataset.busy='1';
-  const btn=form.querySelector('button[type="submit"]'),restore=busy(btn,'Saving...');
-  try{
-   const {error}=await s.auth.updateUser({password});
-   if(error)throw error;
-   await s.auth.signOut();history.replaceState(null,'',location.pathname);login();notify('Password updated. Sign in with your new password.');
-  }catch(err){alertBox.hidden=false;alertBox.textContent=err.message||'Could not update your password. Request a new reset link and try again.'}
-  finally{delete form.dataset.busy;if(btn.isConnected)restore()}
- };
-}
 async function start(){try{
- const hashParams=new URLSearchParams(location.hash.replace(/^#/,''));
- const queryParams=new URLSearchParams(location.search.slice(1));
- const isRecovery=hashParams.get('type')==='recovery'||queryParams.get('type')==='recovery';
  const {data:{session}}=await s.auth.getSession();
- if(isRecovery){if(session){recoveryPage()}else{login();notify('This password reset link is invalid or expired. Request a new one.')}return}
- if(!session){login();return}
+ if(!session){
+  if(new URLSearchParams(location.search).has('forgot-password'))forgotPage();
+  else login();
+  return;
+ }
  me=session.user;profile=check(await s.from('profiles').select('*').eq('id',session.user.id).single());if(!profile.active){await s.auth.signOut();login();throw Error('Account deactivated')}page=profile.role==='admin'?'Accounts':'Dashboard';await render()
  }catch(e){fail(e)}}
 async function load(){
@@ -943,4 +929,4 @@ if(page==='Audit log'){const logs=check(await s.from('audit_logs').select('*').o
 if(page==='Settings'){v.innerHTML=`<div class="card"><form id="settings" novalidate><div class="form-group"><label for="days">Expiration warning period (days)</label><input id="days" name="days" type="number" inputmode="numeric" min="1" max="365" value="${days}" required data-required="1" data-rule="digits" data-validate="number"><p class="field-error" hidden></p></div><button class="primary">Save</button></form></div><div class="card"><h2>Departments</h2><p>${departments.map(esc).join(' · ')}</p><form id="dept" novalidate><div class="form-group"><label for="deptName">Add department</label><input id="deptName" name="name" required data-required="1" data-validate="text" data-rule="alnum" placeholder="e.g. College of Engineering"><p class="field-error" hidden></p></div><button>Add</button></form></div>`;attachValidation(v);$('#settings').onsubmit=async e=>{e.preventDefault();if(!checkForm(e.target))return;try{check(await s.from('settings').update({days:Number(new FormData(e.target).get('days'))}).eq('id',1));await render()}catch(e){notify(e.message)}};$('#dept').onsubmit=async e=>{e.preventDefault();if(!checkForm(e.target))return;try{check(await s.from('departments').insert({name:clean(new FormData(e.target).get('name'))}));await render()}catch(e){notify(e.message)}};return}
 if(!['MOAs','Archive','Reports'].includes(page))return;
 v.innerHTML=`<div class="filters"><input id="q" placeholder="Search MOA title or partner" value="${esc(filter.q)}"><select id="dept"><option value="">All departments</option>${options(departments,filter.dept)}</select><select id="category"><option value="">All categories</option>${options(['Local','International'],filter.category)}</select><select id="status"><option value="">All statuses</option>${options(['Active','Inactive'],filter.status)}</select></div><div class="actions">${edit()&&page==='MOAs'?'<button class="primary" id="add">Add MOA</button>':''}${page==='Reports'?'<button id="csv">Export CSV</button><button id="print">Print / Save PDF</button>':''}</div>${page==='Archive'?'<p class="form-hint">Archived records are kept and can be restored.</p>':''}<p id="count"></p><div id="rows"></div>`;const refresh=()=>{const rows=visible();$('#count').textContent=rows.length+' records';$('#rows').innerHTML=table(rows);bindRows()};for(const k of ['q','dept','category','status'])$('#'+k).oninput=e=>{filter[k]=e.target.value;refresh()};refresh();if($('#add'))$('#add').onclick=()=>recordForm();if($('#csv'))$('#csv').onclick=async()=>{try{check(await s.rpc('log_report'));const cell=x=>'"'+String(x??'').replace(/^[=+@\-]/,"'$&").replaceAll('"','""')+'"';const csv=[['MOA title','Partner','Department','Category','Signed','Expires','Status'],...visible().map(r=>[r.title||'',r.name,r.dept,r.category,r.signed,r.expiry||'',r.status])].map(r=>r.map(cell).join(',')).join('\r\n');const url=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));const a=document.createElement('a');a.href=url;a.download='partnership-report.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}catch(e){notify(e.message)}};if($('#print'))$('#print').onclick=async()=>{try{check(await s.rpc('log_report'));window.print()}catch(e){notify(e.message)}}}
-try{const cfg=await fetch('/api/config').then(r=>r.json()).catch(()=>({}));if(!cfg.url||!cfg.key)throw Error('Missing Supabase environment variables. See README.');s=createClient(cfg.url,cfg.key);await start()}catch(e){fail(e)}
+try{cfg=await fetch('/api/config').then(r=>r.json()).catch(()=>({}));if(!cfg.url||!cfg.key)throw Error('Missing Supabase environment variables. See README.');s=createClient(cfg.url,cfg.key);await start()}catch(e){fail(e)}
