@@ -128,6 +128,28 @@ export async function validateAttachment(storage,filePath){
   }
 }
 
+/* Existing Supabase projects may not have run the SQL upgrade that adds the
+   optional moas.file_name display column. The object path already contains a
+   safe, readable PDF name, so retry once without that column: saving an MOA
+   must not depend on a manual migration. The original error is used for any
+   other schema/permission problem. */
+function missingFileNameColumn(error){
+  const text=`${error?.code||''} ${error?.message||''} ${error?.details||''}`;
+  return /file_name/i.test(text)&&
+    /42703|PGRST20[2-5]|does not exist|Could not find|has no field/i.test(text);
+}
+async function persistMoaRow(s,row,action,id){
+  const run=data=>action==='update'
+    ?s.from('moas').update(data).eq('id',id)
+    :s.from('moas').insert(data).select('id').single();
+  let result=await run(row);
+  if(result.error&&Object.hasOwn(row,'file_name')&&missingFileNameColumn(result.error)){
+    const {file_name,...legacyRow}=row;
+    result=await run(legacyRow);
+  }
+  return result;
+}
+
 export function createMoaHandler(deps={}){
   const makeClient=deps.serverSupabase||serverSupabase;
   return async function handler(req,res){
@@ -168,13 +190,13 @@ export function createMoaHandler(deps={}){
         if(!existing)return res.status(404).json({error:'Record not found'});
         if(existing.archived)return res.status(403).json({error:'Archived records cannot be edited'});
         oldFilePath=existing.file_path;
-        const up=await s.from('moas').update(row).eq('id',id);
+        const up=await persistMoaRow(s,row,'update',id);
         if(up.error)throw up.error;
       }else{
         const dep=await s.from('departments').select('name').eq('name',row.dept).maybeSingle();
         if(dep.error)throw dep.error;
         if(!dep.data)return res.status(400).json({error:'That department no longer exists. Reload and choose another.'});
-        const ins=await s.from('moas').insert(row).select('id').single();
+        const ins=await persistMoaRow(s,row,'create',id);
         if(ins.error)throw ins.error;
         id=ins.data.id;
       }
