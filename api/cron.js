@@ -2,11 +2,11 @@ import {serverSupabase} from './supabase.js';
 import nodemailer from 'nodemailer';
 
 /* ============================================================================
-   Daily expiration-alert email job (Vercel Cron).
+   Daily notification email job (Vercel Cron).
    Creates any missing expiration notifications for every eligible account,
-   then emails the school address of each recipient through the configured
-   SMTP server. The browser bell uses the same notifications table, so an
-   alert appears in both places.
+   then emails each unsent in-app notification through the configured SMTP
+   server. The browser bell uses the same notifications table, so each alert
+   appears both in the portal and the recipient's inbox.
 
    Supabase's Auth SMTP setting cannot send these custom messages, so this
    job connects to the same SMTP server directly using SMTP_* variables.
@@ -34,7 +34,6 @@ export default async function handler(req,res){
   const {data:rows,error}=await s.from('notifications')
     .select('id,title,detail,recipient')
     .is('emailed_at',null)
-    .in('kind',['moa_expiring','moa_expired'])
     .order('id')
     .limit(200);
   if(error)throw error;
@@ -50,9 +49,12 @@ export default async function handler(req,res){
     await s.from('notifications').update({emailed_at:new Date().toISOString()}).eq('id',n.id);
     skipped++;continue;
    }
-   const html=`<div style="font-family:Arial,sans-serif"><h2 style="color:#1b4557">${esc(n.title)}</h2><p>${esc(n.detail||'')}</p><p>Open the Partnership Portal to review this MOA.</p></div>`;
+   const subject=String(n.title||'Partnership Portal notification').replace(/[\r\n]+/g,' ').slice(0,180);
+   const detail=String(n.detail||'');
+   const html=`<div style="font-family:Arial,sans-serif"><h2 style="color:#1b4557">${esc(n.title)}</h2><p>${esc(detail)}</p><p>Sign in to the Partnership Portal to review this notification.</p></div>`;
+   const text=`${n.title}\n\n${detail}\n\nSign in to the Partnership Portal to review this notification.`;
    try{
-    await transporter.sendMail({from,to:p.email,subject:n.title,html});
+    await transporter.sendMail({from,to:p.email,subject,html,text});
    }catch(e){
     return res.status(502).json({error:'SMTP server rejected a message',detail:String(e.message||e).slice(0,500),sent});
    }

@@ -310,7 +310,48 @@ function forgotDialog(email=''){
 
 async function signOut(){try{await s.auth.signOut()}catch(e){}records=[];notifications=[];unread=0;notifUnavailable=false;profile=null;me=null;document.body.classList.remove('open','sidebar-collapsed');login()}
 
-async function start(){try{const {data:{session}}=await s.auth.getSession();if(!session){login();return}me=session.user;profile=check(await s.from('profiles').select('*').eq('id',session.user.id).single());if(!profile.active){await s.auth.signOut();login();throw Error('Account deactivated')}page=profile.role==='admin'?'Accounts':'Dashboard';await render()}catch(e){fail(e)}}
+function recoveryPage(){
+ app.className='';
+ app.innerHTML=`<div class="login"><section class="hero">
+  <div class="hero-brand">${signinLogo(CREST_LIGHT,'on-dark')}</div>
+  <div class="hero-copy"><span class="eyebrow">ACCOUNT SECURITY</span><h1>Choose a<br>new password.</h1><p class="hero-lead">Create a new password to finish recovering your Partnership Portal account.</p></div>
+  <small class="hero-foot">Partnership Portal &middot; Panpacific University</small>
+ </section><section class="loginform"><form id="recoveryForm" novalidate>
+  <p class="welcome">Password recovery</p><h1 class="signin-title">Set a new password.</h1>
+  <p class="intro">Use at least 8 characters, including one uppercase letter and one special character.</p>
+  <div class="modal-alert" id="recoveryAlert" hidden></div>
+  ${pwField('recoveryPassword','password',{label:'New password',autocomplete:'new-password',placeholder:'Enter a new password',rules:true,msgRequired:'Enter your new password.'})}
+  ${pwField('recoveryConfirm','confirmPassword',{label:'Confirm new password',autocomplete:'new-password',placeholder:'Enter the password again',rules:true,msgRequired:'Confirm your new password.'})}
+  <button type="submit" class="primary">Save new password</button>
+  <p class="legal"><button type="button" class="linklike" id="recoveryBack">Back to sign in</button></p>
+ </form></section></div>`;
+ const form=$('#recoveryForm'),alertBox=$('#recoveryAlert');
+ attachValidation(form);wirePasswordToggles(form);
+ $('#recoveryBack').onclick=async()=>{await s.auth.signOut();history.replaceState(null,'',location.pathname);login()};
+ form.onsubmit=async e=>{
+  e.preventDefault();
+  if(form.dataset.busy==='1'||!checkForm(form))return;
+  const password=new FormData(form).get('password'),confirm=new FormData(form).get('confirmPassword');
+  if(password!==confirm){alertBox.hidden=false;alertBox.textContent='The passwords do not match.';return}
+  form.dataset.busy='1';
+  const btn=form.querySelector('button[type="submit"]'),restore=busy(btn,'Saving...');
+  try{
+   const {error}=await s.auth.updateUser({password});
+   if(error)throw error;
+   await s.auth.signOut();history.replaceState(null,'',location.pathname);login();notify('Password updated. Sign in with your new password.');
+  }catch(err){alertBox.hidden=false;alertBox.textContent=err.message||'Could not update your password. Request a new reset link and try again.'}
+  finally{delete form.dataset.busy;if(btn.isConnected)restore()}
+ };
+}
+async function start(){try{
+ const hashParams=new URLSearchParams(location.hash.replace(/^#/,''));
+ const queryParams=new URLSearchParams(location.search.slice(1));
+ const isRecovery=hashParams.get('type')==='recovery'||queryParams.get('type')==='recovery';
+ const {data:{session}}=await s.auth.getSession();
+ if(isRecovery){if(session){recoveryPage()}else{login();notify('This password reset link is invalid or expired. Request a new one.')}return}
+ if(!session){login();return}
+ me=session.user;profile=check(await s.from('profiles').select('*').eq('id',session.user.id).single());if(!profile.active){await s.auth.signOut();login();throw Error('Account deactivated')}page=profile.role==='admin'?'Accounts':'Dashboard';await render()
+ }catch(e){fail(e)}}
 async function load(){
  if(profile.role==='admin'){
   departments=check(await s.from('departments').select('*').order('name')).map(x=>x.name);
