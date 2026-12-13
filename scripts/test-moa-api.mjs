@@ -53,10 +53,20 @@ assert.equal(Object.hasOwn(untouched,'file_path'),false);
 assert.equal(Object.hasOwn(untouched,'file_name'),false);
 
 /* Handler-level add/update with and without a file / expiration date. */
-function mockClient({existing=null,info={contentType:'application/pdf',size:2048},infoError=null}={}){
+function mockClient({existing=null,info={contentType:'application/pdf',size:2048},infoError=null,legacyFileName=false}={}){
   const calls={inserts:[],updates:[],removed:[],audit:[]};
   const actor={id:'user-1',role:'staff',active:true};
   const result=(data,error=null)=>Promise.resolve({data,error});
+  let legacyFileNameRejected=false;
+  const fileNameError=()=>({
+    code:'PGRST204',
+    message:"Could not find the 'file_name' column of 'moas' in the schema cache"
+  });
+  const rejectLegacyFileName=row=>{
+    if(!legacyFileName||legacyFileNameRejected||!row||!Object.hasOwn(row,'file_name'))return null;
+    legacyFileNameRejected=true;
+    return fileNameError();
+  };
   function from(table){
     const state={table};
     const q={
@@ -64,7 +74,10 @@ function mockClient({existing=null,info={contentType:'application/pdf',size:2048
       eq(){return q},
       single(){
         if(table==='profiles')return result(actor);
-        if(table==='moas'&&state.insert)return result({id:99});
+        if(table==='moas'&&state.insert){
+          const error=rejectLegacyFileName(state.insert);
+          return error?result(null,error):result({id:99});
+        }
         if(table==='moas')return result(existing);
         if(table==='departments')return result({name:'PGS'});
         return result(null);
@@ -76,7 +89,13 @@ function mockClient({existing=null,info={contentType:'application/pdf',size:2048
         const promise=result({id:99},null);
         promise.select=()=>q;
         return promise;
-      }
+      },
+      then(resolve,reject){
+        const error=table==='moas'&&state.update?rejectLegacyFileName(state.update):null;
+        return (error?result(null,error):result(null,null)).then(resolve,reject);
+      },
+      catch(reject){return result(null,null).catch(reject)},
+      finally(done){return result(null,null).finally(done)}
     };
     return q;
   }
@@ -142,5 +161,24 @@ out=await call({...base,action:'create',file_path:filePath,file_name:'Agreement_
   {info:{contentType:'text/plain',size:2048}});
 assert.equal(out.res.statusCode,400,'server must reject non-PDF attachment metadata');
 assert.ok(out.client.calls.removed.includes(filePath),'unused upload should be removed');
+
+/* A database that has not yet run the SQL migration must still save MOAs:
+   the API retries without the optional display-name column. */
+out=await call({...base,action:'create',expiry:null},{legacyFileName:true});
+assert.equal(out.res.statusCode,200,'legacy schema create must succeed');
+const legacyInserts=out.client.calls.inserts.filter(x=>x.table==='moas');
+assert.equal(legacyInserts.length,2);
+assert.equal(Object.hasOwn(legacyInserts[0].row,'file_name'),true);
+assert.equal(Object.hasOwn(legacyInserts[1].row,'file_name'),false);
+assert.equal(legacyInserts[1].row.file_path,null);
+
+out=await call({...base,action:'update',id:5,file_path:filePath,file_name:'Agreement_2026.pdf'},
+  {legacyFileName:true,existing:{id:5,archived:false,file_path:'old/agreement.pdf'}});
+assert.equal(out.res.statusCode,200,'legacy schema update must succeed');
+const legacyUpdates=out.client.calls.updates.filter(x=>x.table==='moas');
+assert.equal(legacyUpdates.length,2);
+assert.equal(Object.hasOwn(legacyUpdates[0].row,'file_name'),true);
+assert.equal(Object.hasOwn(legacyUpdates[1].row,'file_name'),false);
+assert.equal(legacyUpdates[1].row.file_path,filePath);
 
 console.log('MOA date, attachment and add/update API checks passed');
