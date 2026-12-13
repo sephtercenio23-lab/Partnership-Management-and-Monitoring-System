@@ -9,7 +9,9 @@ import {serverSupabase} from './supabase.js';
    current Philippine date on every read.
    ============================================================================ */
 const NAME_RE=/^[A-Za-zÀ-ÖØ-öø-ÿ0-9][A-Za-zÀ-ÖØ-öø-ÿ0-9 .,'&()\/#+-]*$/;
-const DATE_RE=/^\d{4}-\d{2}-\d{2}$/;
+const FILE_PATH_RE=/^[A-Za-z0-9-]+\/[A-Za-z0-9 .,_'&()#+-]+\.pdf$/i;
+const BUCKET='moa-documents';
+export const MAX_MOA_FILE_SIZE=10*1024*1024;
 const clean=v=>String(v??'').replace(/[\u0000-\u001f\u007f<>]/g,'').trim().replace(/\s+/g,' ');
 
 function bad(message){const e=Error(message);e.status=400;return e}
@@ -18,14 +20,12 @@ function bad(message){const e=Error(message);e.status=400;return e}
    the current schema. Translate it into an actionable instruction instead of a
    bare 400 that only shows up in the browser console. */
 const SCHEMA_DRIFT=/42703|42P01|42883|PGRST20[2-5]|does not exist|Could not find the (table|function)|has no field/i;
-const SCHEMA_HINT='The Supabase database is missing part of the current schema, so this action cannot run. Open Supabase -> SQL Editor, paste the whole contents of supabase/fix-notifications-404.sql (or the full supabase/schema.sql) and press Run, then reload the site and retry.';
+const SCHEMA_HINT='The Supabase database is missing part of the current schema, so this action cannot run. Open Supabase -> SQL Editor, paste the whole contents of supabase/partner-edit-and-moa-files.sql (or supabase/schema.sql on a new project) and press Run, then reload the site and retry.';
 /* service_role bypasses RLS but NOT ordinary SQL privileges. Without the GRANTs
    the API writes fail with 42501, which is what surfaced as
    "permission denied for table profiles" when creating an account. */
 const PERMISSION_DENIED=/42501|permission denied for (table|relation|schema|sequence|function)/i;
 const PERMISSION_HINT='The Supabase database is missing the privileges the server needs. Open Supabase -> SQL Editor, paste the whole contents of supabase/fix-client-permissions.sql (or the full supabase/schema.sql) and press Run, then reload the site and retry.';
-/* Turn an infrastructure failure into an instruction the operator can act on,
-   instead of a bare 400 they can only see in the console. */
 function actionableError(e){
   const msg=String(e?.message||e||''), text=String(e?.code||'')+' '+msg;
   let hint='';
@@ -38,8 +38,40 @@ function actionableError(e){
   return x;
 }
 
-function validateMoa(b){
+/* True only for a valid Date object or a real calendar date written as an ISO
+   yyyy-mm-dd string. Locale strings such as 07/12/2024, empty values and
+   2025-02-30 are all rejected; nothing here re-parses a formatted display date. */
+export function isDate(value){
+  if(value instanceof Date)return !Number.isNaN(value.getTime());
+  if(typeof value!=='string')return false;
+  const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if(!m)return false;
+  const year=Number(m[1]), month=Number(m[2]), day=Number(m[3]);
+  const d=new Date(Date.UTC(year,month-1,day));
+  return d.getUTCFullYear()===year&&d.getUTCMonth()===month-1&&d.getUTCDate()===day;
+}
+
+/* Current date in Asia/Manila, independent of the Vercel function's UTC clock. */
+export function todayPH(){
+  const parts=new Intl.DateTimeFormat('en-CA',{
+    timeZone:'Asia/Manila',year:'numeric',month:'2-digit',day:'2-digit'
+  }).formatToParts(new Date());
+  const p=parts.reduce((a,x)=>(a[x.type]=x.value,a),{});
+  return `${p.year}-${p.month}-${p.day}`;
+}
+
+function validateFileName(value,filePath){
+  const name=clean(value||String(filePath||'').split('/').pop());
+  if(!name||name.length>255||/[\\/]/.test(name)||!/\.pdf$/i.test(name)){
+    throw bad('The signed MOA copy must have a PDF file name.');
+  }
+  return name;
+}
+
+export function validateMoa(b,{isUpdate=false}={}){
   const title=clean(b.title), name=clean(b.name), dept=clean(b.dept), category=clean(b.category);
+  /* <input type="date"> sends yyyy-mm-dd even when the browser displays
+     dd/mm/yyyy. These values are never passed through Date(localeString). */
   const signed=String(b.signed||'').trim(), expiry=String(b.expiry||'').trim();
   if(!title)throw bad('Enter the MOA title.');
   if(title.length>200)throw bad('MOA title is too long.');
@@ -52,53 +84,123 @@ function validateMoa(b){
   if(signed>todayPH())throw bad('The date signed cannot be in the future.');
   if(expiry&&!isDate(expiry))throw bad('Choose a valid expiration date.');
   if(expiry&&expiry<signed)throw bad('Expiration date cannot be earlier than the date signed.');
-  if(b.file_path!=null&&!/^[A-Za-z0-9._-]+\.pdf$/i.test(String(b.file_path)))throw bad('The attachment must be a PDF.');
+
   const row={title,name,dept,category,signed,expiry:expiry||null};
-  if(b.file_path!=null)row.file_path=b.file_path;
+  const fileKeySent=Object.prototype.hasOwnProperty.call(b,'file_path');
+  const filePath=fileKeySent&&b.file_path!=null?String(b.file_path).trim():null;
+  if(filePath&&(!FILE_PATH_RE.test(filePath)||filePath.includes('..')||filePath.length>300)){
+    throw bad('The attachment path is invalid. Choose the PDF again.');
+  }
+  /* On edit, an omitted file_path means "keep the current signed copy".
+     Create always writes null when there is no attachment. */
+  if(!isUpdate||fileKeySent){
+    row.file_path=filePath||null;
+    row.file_name=filePath?validateFileName(b.file_name,filePath):null;
+  }
   return row;
 }
 
-export default async function handler(req,res){
- if(req.method!=='POST')return res.status(405).json({error:'Method not allowed'});
- try{
-  const token=req.headers.authorization?.match(/^Bearer (.+)$/)?.[1];if(!token)return res.status(401).json({error:'Sign in required'});
-  const s=serverSupabase();
-  const {data:{user},error}=await s.auth.getUser(token);if(error||!user)return res.status(401).json({error:'Invalid session'});
-  const {data:actor,error:actorError}=await s.from('profiles').select('*').eq('id',user.id).single();
-  if(actorError)throw actionableError(actorError)||actorError;
-  /* Only the Authorized Staff and the Super Admin may add or update records. */
-  if(!actor?.active||!['staff','super_admin'].includes(actor.role))return res.status(403).json({error:'Forbidden'});
-  const b=typeof req.body==='string'?JSON.parse(req.body):(req.body||{});
-  const action=['update','restore'].includes(b.action)?b.action:'create';
-  let id=b.id;
-  if(action==='restore'){
-    const {data:existing}=await s.from('moas').select('id,archived').eq('id',id).single();
-    if(!existing)return res.status(404).json({error:'Record not found'});
-    if(!existing.archived)return res.status(400).json({error:'That record is not archived.'});
-    const up=await s.from('moas').update({archived:false}).eq('id',id);
-    if(up.error)throw up.error;
-    await s.from('audit_logs').insert({actor:actor.id,kind:'moa',action:'Restore',detail:String(id)});
-    return res.json({ok:true,id});
+/* The browser uploads directly to the private Supabase bucket. The server still
+   verifies the object's real MIME type and byte size before accepting its path,
+   so a forged API request cannot attach an arbitrary or oversized object. */
+export async function validateAttachment(storage,filePath){
+  if(!filePath)return;
+  const bucket=storage.from(BUCKET);
+  let meta=null;
+  if(typeof bucket.info==='function'){
+    const r=await bucket.info(filePath);
+    if(r.error)throw bad('The uploaded PDF could not be verified. Choose the file again.');
+    meta=r.data;
   }
-  const row=validateMoa(b);
-  if(action==='update'){
-    const {data:existing}=await s.from('moas').select('*').eq('id',id).single();
-    if(!existing)return res.status(404).json({error:'Record not found'});
-    if(existing.archived)return res.status(403).json({error:'Archived records cannot be edited'});
-    const up=await s.from('moas').update(row).eq('id',id);
-    if(up.error)throw up.error;
-  } else {
-    const dep=await s.from('departments').select('name').eq('name',row.dept).maybeSingle();
-    if(dep.error)throw dep.error;
-    if(!dep.data)return res.status(400).json({error:'That department no longer exists. Reload and choose another.'});
-    const ins=await s.from('moas').insert(row).select('id').single();
-    if(ins.error)throw ins.error;
-    id=ins.data.id;
+  if(!meta&&typeof bucket.list==='function'){
+    const parts=String(filePath).split('/'), name=parts.pop(), folder=parts.join('/');
+    const r=await bucket.list(folder,{search:name,limit:10});
+    if(r.error)throw bad('The uploaded PDF could not be verified. Choose the file again.');
+    meta=(r.data||[]).find(x=>x.name===name);
   }
-  await s.from('audit_logs').insert({actor:actor.id,kind:'moa',action:action==='update'?'Update':'Insert',detail:String(id)});
-  return res.json({ok:true,id});
- }catch(e){
-   const x=actionableError(e)||e;
-   return res.status(x.status||400).json({error:x.message||'Request failed',detail:x.detail||undefined});
- }
+  if(!meta)throw bad('The uploaded PDF was not found in storage. Choose the file again.');
+  const mime=meta.contentType||meta.mimetype||meta.metadata?.mimetype||
+             meta.metadata?.contentType||meta.metadata?.content_type;
+  const size=Number(meta.size??meta.contentLength??meta.metadata?.size??meta.metadata?.contentLength);
+  if(String(mime||'').toLowerCase()!=='application/pdf')throw bad('The signed MOA copy must be a PDF.');
+  if(!Number.isFinite(size)||size<=0||size>MAX_MOA_FILE_SIZE){
+    throw bad('The PDF must be 10 MB or smaller.');
+  }
 }
+
+export function createMoaHandler(deps={}){
+  const makeClient=deps.serverSupabase||serverSupabase;
+  return async function handler(req,res){
+    if(req.method!=='POST')return res.status(405).json({error:'Method not allowed'});
+    let client=null,newUploadPath=null,saved=false,oldFilePath=null,replaceFile=false;
+    try{
+      const token=req.headers.authorization?.match(/^Bearer (.+)$/)?.[1];
+      if(!token)return res.status(401).json({error:'Sign in required'});
+      const s=client=makeClient();
+      const {data:{user},error}=await s.auth.getUser(token);
+      if(error||!user)return res.status(401).json({error:'Invalid session'});
+      const {data:actor,error:actorError}=await s.from('profiles').select('*').eq('id',user.id).single();
+      if(actorError)throw actionableError(actorError)||actorError;
+      /* Only the Partnership Office Director / Authorized Staff and the Super
+         Admin may add or update records. */
+      if(!actor?.active||!['staff','super_admin'].includes(actor.role))return res.status(403).json({error:'Forbidden'});
+      const b=typeof req.body==='string'?JSON.parse(req.body):(req.body||{});
+      const action=['update','restore'].includes(b.action)?b.action:'create';
+      let id=b.id;
+      if(action==='restore'){
+        const {data:existing}=await s.from('moas').select('id,archived').eq('id',id).single();
+        if(!existing)return res.status(404).json({error:'Record not found'});
+        if(!existing.archived)return res.status(400).json({error:'That record is not archived.'});
+        const up=await s.from('moas').update({archived:false}).eq('id',id);
+        if(up.error)throw up.error;
+        await s.from('audit_logs').insert({actor:actor.id,kind:'moa',action:'Restore',detail:String(id)});
+        return res.json({ok:true,id});
+      }
+      const row=validateMoa(b,{isUpdate:action==='update'});
+      const fileKeySent=Object.prototype.hasOwnProperty.call(b,'file_path');
+      newUploadPath=row.file_path||null;
+      replaceFile=action==='update'&&fileKeySent;
+      if(newUploadPath)await validateAttachment(s.storage,newUploadPath);
+
+      if(action==='update'){
+        const {data:existing,error:readError}=await s.from('moas').select('id,archived,file_path').eq('id',id).single();
+        if(readError)throw readError;
+        if(!existing)return res.status(404).json({error:'Record not found'});
+        if(existing.archived)return res.status(403).json({error:'Archived records cannot be edited'});
+        oldFilePath=existing.file_path;
+        const up=await s.from('moas').update(row).eq('id',id);
+        if(up.error)throw up.error;
+      }else{
+        const dep=await s.from('departments').select('name').eq('name',row.dept).maybeSingle();
+        if(dep.error)throw dep.error;
+        if(!dep.data)return res.status(400).json({error:'That department no longer exists. Reload and choose another.'});
+        const ins=await s.from('moas').insert(row).select('id').single();
+        if(ins.error)throw ins.error;
+        id=ins.data.id;
+      }
+      saved=true;
+      if(replaceFile&&oldFilePath&&oldFilePath!==row.file_path){
+        try{await s.storage.from(BUCKET).remove([oldFilePath])}
+        catch(e){console.warn('[PU] Could not remove replaced MOA PDF:',e?.message||e)}
+      }
+      try{
+        const audit=await s.from('audit_logs').insert({
+          actor:actor.id,kind:'moa',action:action==='update'?'Update':'Insert',detail:String(id)
+        });
+        if(audit.error)throw audit.error;
+      }catch(e){console.warn('[PU] Could not write MOA audit log:',e?.message||e)}
+      return res.json({ok:true,id});
+    }catch(e){
+      /* Do not leave an uploaded PDF behind when the record itself was not
+         saved. The old file is deliberately kept on a failed edit. */
+      if(!saved&&newUploadPath&&client){
+        try{await client.storage.from(BUCKET).remove([newUploadPath])}
+        catch(cleanupError){console.warn('[PU] Could not remove unused MOA PDF:',cleanupError?.message||cleanupError)}
+      }
+      const x=actionableError(e)||e;
+      return res.status(x.status||400).json({error:x.message||'Request failed',detail:x.detail||undefined});
+    }
+  };
+}
+
+export default createMoaHandler();

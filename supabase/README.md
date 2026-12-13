@@ -18,6 +18,16 @@ Everything in this folder is **SQL**. It is pasted into
    ```
 5. Optional: run `seed-demo.sql` once for 150 fictional agreements.
 
+## Upgrading an existing project for Edit partner and signed-copy previews
+
+After deploying the current code, paste the whole contents of
+`partner-edit-and-moa-files.sql` into SQL Editor → **Run**. It is idempotent and
+keeps all existing rows. The upgrade adds `moas.file_name`, rebuilds
+`moa_status`, adds the `rename_partner(text,text)` RPC, the partner-rename
+trigger and the `partner_edit` RLS policy/grant, and repairs the private
+`moa-documents` bucket and its read/add/replace/remove policies. Run `schema.sql` instead on a brand-new
+project (it already contains all of these objects).
+
 ## Error: `permission denied for table profiles` (42501)
 
 Two different situations produce this exact text:

@@ -1,5 +1,7 @@
 import {createClient} from 'https://esm.sh/@supabase/supabase-js@2.49.4';
 import {injectSpeedInsights} from 'https://esm.sh/@vercel/speed-insights@2.1.1';
+import {isDate,todayPH} from './date-utils.js';
+import {createMoaWorkbook,reportFileName} from './report-export.js';
 injectSpeedInsights();
 const $=s=>document.querySelector(s), app=$('#app'), modalEl=$('#modal');
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -25,6 +27,8 @@ const PW_RULES=[
   ['upper',/[A-Z]/,'1 uppercase letter'],
   ['special',/[^A-Za-z0-9]/,'1 special character']
 ];
+const PW_MATCH_MSG='Passwords do not match.';
+const MAX_MOA_FILE_SIZE=10*1024*1024;
 const PW_RE=/^(?=.*[A-Z])(?=.*[^A-Za-z0-9]).{8,}$/;
 const emailOk=v=>EMAIL_RE.test(String(v||'').trim());
 const pwOk=v=>PW_RE.test(String(v||''));
@@ -36,12 +40,25 @@ const ALLOWED_LETTERS=/[^A-Za-zÀ-ÖØ-öø-ÿ .'-]/g;
 /* Partner names / addresses: letters and numbers plus the usual separators. */
 const PARTNER_RE=/^[A-Za-zÀ-ÖØ-öø-ÿ0-9][A-Za-zÀ-ÖØ-öø-ÿ0-9 .,'&()\/#+-]*$/;
 const ALLOWED_PARTNER=/[^A-Za-zÀ-ÖØ-öø-ÿ0-9 .,'&()\/#+-]/g;
-/* Current Philippine date as YYYY-MM-DD (status is never stored). */
-function todayPH(){
-  const p=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Manila',year:'numeric',month:'2-digit',day:'2-digit'})
-    .formatToParts(new Date()).reduce((a,x)=>(a[x.type]=x.value,a),{});
-  return `${p.year}-${p.month}-${p.day}`;
+/* Current Philippine date comes from date-utils.js. Status stays computed by
+   the database view; it is never stored on the MOA row. */
+function moaFileError(file){
+  if(!file||typeof file.name!=='string'||!file.name)return '';
+  const type=String(file.type||'').toLowerCase();
+  if((type&&type!=='application/pdf')||!/\.pdf$/i.test(file.name))return 'Attach the signed MOA as a PDF file.';
+  if(!Number.isFinite(file.size)||file.size<=0)return 'Choose a valid PDF file.';
+  if(file.size>MAX_MOA_FILE_SIZE)return 'The PDF must be 10 MB or smaller.';
+  return '';
 }
+/* Keep storage paths safe and predictable while preserving a readable file name
+   for the View MOA dialog and the download button. */
+function storageFileName(name){
+  const safe=String(name||'').replace(/[\\/]/g,'_').replace(/[\u0000-\u001f\u007f]/g,'')
+    .replace(/\.\.+/g,'.').replace(/[^A-Za-z0-9 .,_'&()#+-]/g,'_')
+    .replace(/\s+/g,' ').trim().slice(0,180)||'signed-moa.pdf';
+  return /\.pdf$/i.test(safe)?safe:`${safe}.pdf`;
+}
+const fileNameFromPath=path=>String(path||'').split('/').pop()||'signed-moa.pdf';
 
 /* ---------- brand lockups ---------- */
 const brand=()=>`<div class="brand"><img class="logo" src="${LOGO}" alt="Panpacific University" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><span class="mark" hidden>PU</span><div>Panpacific University<small>Partnership Portal</small></div></div>`;
@@ -91,13 +108,17 @@ function showErr(inp,msg){
 const isRequired=inp=>inp.required||inp.dataset.required==='1';
 function fieldMessage(inp){
   const raw=String(inp.value??''), val=raw.trim(), type=inp.dataset.validate||'text';
-  if(inp.type==='file'){
-    const f=inp.files&&inp.files[0];if(!f)return '';
-    if(f.type!=='application/pdf'&&!/\.pdf$/i.test(f.name))return 'Attach the signed MOA as a PDF file.';
-    if(f.size>10*1024*1024)return 'The PDF must be 10 MB or smaller.';
-    return '';
-  }
+  if(inp.type==='file')return moaFileError(inp.files&&inp.files[0]);
   if(type==='checkbox')return inp.checked?'':'Please tick this box.';
+  if(type==='confirm'){
+    const source=inp.dataset.match?document.getElementById(inp.dataset.match):null;
+    const other=source?source.value:'';
+    const optional=inp.dataset.optionalConfirm==='1';
+    if(!raw&&!other&&optional)return '';
+    if(!raw)return 'Confirm the new password.';
+    if(!pwOk(raw))return pwMessage(raw);
+    return raw===other?'':PW_MATCH_MSG;
+  }
   if(!val)return isRequired(inp)?(inp.dataset.msgRequired||'This field is required.'):'';
   switch(type){
     case 'email': return emailOk(val)?'':EMAIL_MSG;
@@ -112,7 +133,8 @@ function fieldMessage(inp){
       return '';
     }
     case 'date': {
-      if(!/^\d{4}-\d{2}-\d{2}$/.test(val))return 'Choose a valid date.';
+      /* Date inputs send ISO yyyy-mm-dd even when displayed as dd/mm/yyyy. */
+      if(!isDate(val))return 'Choose a valid date.';
       if(inp.dataset.noFuture==='1'&&val>todayPH())return 'The date signed cannot be in the future.';
       if(inp.dataset.expiry==='1'){
         const signed=$('#moaSigned')?.value;
@@ -128,10 +150,16 @@ function fieldMessage(inp){
 }
 function validateField(inp){const msg=fieldMessage(inp);showErr(inp,msg);return !msg}
 function updateChecklist(root=document){
-  (root.querySelectorAll?root:document).querySelectorAll('[data-pw-checklist]').forEach(list=>{
+  const scope=root.querySelectorAll?root:document;
+  scope.querySelectorAll('[data-pw-checklist]').forEach(list=>{
     const inp=document.getElementById(list.dataset.pwChecklist);
     const v=inp?inp.value:'';
+    const confirm=list.dataset.pwMatch?document.getElementById(list.dataset.pwMatch):null;
     list.querySelectorAll('[data-pw-rule]').forEach(li=>{
+      if(li.dataset.pwRule==='match'){
+        li.classList.toggle('ok',!!confirm&&!!v&&v===confirm.value);
+        return;
+      }
       const rule=PW_RULES.find(r=>r[0]===li.dataset.pwRule);
       li.classList.toggle('ok',!!rule&&rule[1].test(v));
     });
@@ -140,7 +168,11 @@ function updateChecklist(root=document){
 /* "Disable submit while invalid" — but only once the user has touched the form,
    so a freshly opened dialog does not show a dead button. */
 function refreshSubmitState(form){
-  if(!form||form.dataset.touched!=='1')return;
+  if(!form)return;
+  /* Password forms start disabled: all rules and the match must pass. Other
+     forms keep the existing "only after first interaction" behaviour. */
+  const passwordForm=!!form.querySelector('[data-validate="confirm"]');
+  if(form.dataset.touched!=='1'&&!passwordForm)return;
   const bad=[...form.querySelectorAll('[data-validate]')].some(i=>fieldMessage(i));
   form.querySelectorAll('button[type="submit"]').forEach(b=>{if(!b.classList.contains('busy'))b.disabled=bad});
 }
@@ -171,8 +203,15 @@ function attachValidation(root=document){
     const form=inp.closest('form');
     const after=()=>{
       showErr(inp,fieldMessage(inp));
-      if(form){updateChecklist(form);form.dataset.touched='1';refreshSubmitState(form)}
+      if(form){
+        updateChecklist(form);form.dataset.touched='1';refreshSubmitState(form);
+        form.querySelectorAll('[data-validate="confirm"]').forEach(c=>showErr(c,fieldMessage(c)));
+      }
       if(inp.dataset.expiry==='1'){const ex=$('#moaExpiry');if(ex&&ex!==inp)showErr(ex,fieldMessage(ex))}
+      if(inp.id==='moaSigned'){
+        const ex=$('#moaExpiry');
+        if(ex){ex.min=inp.value;showErr(ex,fieldMessage(ex))}
+      }
     };
     inp.addEventListener('input',()=>{sanitizeInput(inp);after()});
     inp.addEventListener('paste',()=>setTimeout(()=>{sanitizeInput(inp);after()},0));
@@ -180,6 +219,9 @@ function attachValidation(root=document){
     inp.addEventListener('blur',()=>{if(inp.value!==''||form?.dataset.touched==='1')after()});
   });
   updateChecklist(root);
+  const forms=new Set(root.querySelectorAll?[...root.querySelectorAll('form')]:[]);
+  if(root.matches?.('form'))forms.add(root);
+  forms.forEach(form=>{if(form.querySelector('[data-validate="confirm"]'))refreshSubmitState(form)});
 }
 
 /* ---------- loading spinner on submit buttons ---------- */
@@ -208,6 +250,9 @@ function openModal(html){
 }
 function closeModal(){
   if(!modalEl||!modalOpen)return;
+  /* Password values must never survive a closed dialog, including when an eye
+     toggle left an input as type="text". */
+  modalEl.querySelectorAll('[data-password-field]').forEach(i=>{i.value='';i.type='password'});
   modalOpen=false;
   modalEl.classList.remove('open');
   modalEl.hidden=true;
@@ -296,6 +341,7 @@ function forgotPage(auth){
   try{await auth.signOut({scope:'local'})}finally{back()}
  };
  const setStep=html=>{
+  step.querySelectorAll('[data-password-field]').forEach(i=>{i.value='';i.type='password'});
   step.innerHTML=html;
   attachValidation(step);
   step.querySelector('input').focus();
@@ -373,8 +419,7 @@ function forgotPage(auth){
   setStep(`<form id="forgotPasswordForm" novalidate><h1 class="signin-title">Choose a new password</h1>
    <p class="notice">The code was verified for <b>${esc(addr)}</b>. Enter and confirm your new password.</p>
    <div role="alert" class="modal-alert" id="forgotPasswordAlert" hidden></div>
-   ${pwField('forgotNewPassword','password',{label:'New password',autocomplete:'new-password',placeholder:'Enter a new password',rules:true,msgRequired:'Enter your new password.'})}
-   ${pwField('forgotConfirmPassword','confirmPassword',{label:'Confirm new password',autocomplete:'new-password',placeholder:'Enter the password again',rules:true,msgRequired:'Confirm your new password.'})}
+   ${passwordSet('forgot',{confirmLabel:'Confirm password'})}
    <div class="modal-actions"><button type="submit" class="primary">Save new password</button></div>
   </form>`);
   wirePasswordToggles(step);
@@ -382,21 +427,31 @@ function forgotPage(auth){
   form.onsubmit=async e=>{
    e.preventDefault();
    if(form.dataset.busy==='1'||!checkForm(form))return;
-   const data=new FormData(form),password=data.get('password'),confirm=data.get('confirmPassword');
-   if(password!==confirm){const alertBox=$('#forgotPasswordAlert');alertBox.hidden=false;alertBox.textContent='The passwords do not match.';return}
+   const data=new FormData(form),password=String(data.get('password')||''),confirm=String(data.get('confirmPassword')||'');
+   if(password!==confirm){const alertBox=$('#forgotPasswordAlert');alertBox.hidden=false;alertBox.textContent=PW_MATCH_MSG;return}
    form.dataset.busy='1';
    const btn=form.querySelector('button[type="submit"]'),restore=busy(btn,'Saving...');
    try{
-    const {error}=await auth.updateUser({password});
-    if(error)throw error;
+    /* The server verifies the recovery token, both fields and every password
+       rule before changing the account. Never send a password to a log. */
+    const {data:{session}}=await auth.getSession();
+    if(!session?.access_token)throw Error('Your reset session expired. Request a new code.');
+    const response=await fetch('/api/password',{
+      method:'POST',
+      headers:{'Content-Type':'application/json',Authorization:'Bearer '+session.access_token},
+      body:JSON.stringify({password,confirmPassword:confirm})
+    });
+    const result=await response.json().catch(()=>({}));
+    if(!response.ok)throw Error(result.error||'Could not update your password. Request a new reset code and try again.');
     await auth.signOut();
     if(!form.isConnected)return;
     sessionStorage.setItem('pu.resetComplete','1');
     back();
    }catch(err){
     if(!btn.isConnected)return;
-    const alertBox=$('#forgotPasswordAlert');alertBox.hidden=false;alertBox.textContent=err.message||'Could not update your password. Request a new reset code and try again.';
-   }finally{delete form.dataset.busy;if(btn.isConnected)restore()}
+    const alertBox=$('#forgotPasswordAlert');alertBox.hidden=false;
+    alertBox.textContent=err.message||'Could not update your password. Request a new reset code and try again.';
+   }finally{delete form.dataset.busy;if(btn.isConnected){restore();refreshSubmitState(form)}}
   };
  };
  showEmailStep(email);
@@ -453,14 +508,29 @@ const ICONS={
  eye:'<path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="3.2"/>',
  eyeOff:'<path d="M2 12s3.6-6.5 10-6.5c1.6 0 3 .4 4.2 1M22 12s-3.6 6.5-10 6.5c-1.6 0-3-.4-4.2-1"/><path d="M9.9 9.9a3.2 3.2 0 0 0 4.2 4.2"/><path d="M3 3l18 18"/>'};
 const icon=(n,cls='')=>`<svg class="ico${cls?' '+cls:''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n]||''}</svg>`;
-/* Live password checklist — turns green as each rule is met. */
-const pwChecklist=id=>`<ul class="pw-checklist" data-pw-checklist="${id}" aria-live="polite">${PW_RULES.map(r=>`<li data-pw-rule="${r[0]}"><span class="tick" aria-hidden="true"></span>${r[2]}</li>`).join('')}</ul>`;
+/* Live password checklist — turns green as each rule is met. When a confirm
+   field is supplied, "Passwords match" joins the same checklist. */
+const pwChecklist=(id,confirmId='')=>`<ul class="pw-checklist" data-pw-checklist="${id}"${confirmId?` data-pw-match="${confirmId}"`:''} aria-live="polite">${PW_RULES.map(r=>`<li data-pw-rule="${r[0]}"><span class="tick" aria-hidden="true"></span>${r[2]}</li>`).join('')}${confirmId?'<li data-pw-rule="match"><span class="tick" aria-hidden="true"></span>Passwords match</li>':''}</ul>`;
 /* Show/hide control for every password field (login, create account, reset). */
-function pwField(id,name,{label='Password',autocomplete='current-password',required=true,placeholder='',rules=false,msgRequired='' }={}){
+function pwField(id,name,{label='Password',autocomplete='current-password',required=true,placeholder='',rules=false,matchId='',confirmId='',optionalConfirm=false,msgRequired='' }={}){
+  const validation=rules?'password':(matchId?'confirm':'required');
+  const matchAttrs=matchId?` data-match="${matchId}"${optionalConfirm?' data-optional-confirm="1"':''}`:'';
   return `<div class="form-group"><label for="${id}">${label}</label><div class="password-wrap">`+
-    `<input id="${id}" name="${name}" type="password"${required?' required data-required="1"':''} autocomplete="${autocomplete}" placeholder="${placeholder}" data-validate="${rules?'password':'required'}"${msgRequired?` data-msg-required="${esc(msgRequired)}"`:''}>`+
+    `<input id="${id}" name="${name}" type="password" data-password-field="1"${required?' required data-required="1"':''} autocomplete="${autocomplete}" placeholder="${placeholder}" data-validate="${validation}"${matchAttrs}${msgRequired?` data-msg-required="${esc(msgRequired)}"`:''}>`+
     `<button type="button" class="password-toggle" data-toggle-password="${id}" aria-label="Show password" aria-pressed="false" title="Show password">${icon('eye')}</button>`+
-    `</div>${rules?pwChecklist(id):''}<p class="field-error" hidden></p></div>`}
+    `</div>${rules?pwChecklist(id,confirmId):''}<p class="field-error" hidden></p></div>`}
+/* A matched pair used by every set/change/reset password screen. Both fields
+   get their own eye toggle; only the first field carries the rules checklist. */
+function passwordSet(prefix,{required=true,optionalConfirm=false,newLabel='New password',confirmLabel='Confirm password',newPlaceholder='Enter a new password',confirmPlaceholder='Enter the password again'}={}){
+  const newId=`${prefix}NewPassword`, confirmId=`${prefix}ConfirmPassword`;
+  return pwField(newId,'password',{
+    label:newLabel,autocomplete:'new-password',placeholder:newPlaceholder,rules:true,confirmId,
+    required,msgRequired:required?'Enter your new password.':''
+  })+pwField(confirmId,'confirmPassword',{
+    label:confirmLabel,autocomplete:'new-password',placeholder:confirmPlaceholder,
+    matchId:newId,required,optionalConfirm,msgRequired:required?'Confirm the new password.':''
+  });
+}
 function wirePasswordToggles(root=document){
   root.querySelectorAll('[data-toggle-password]').forEach(b=>{b.onclick=()=>{
     const input=document.getElementById(b.dataset.togglePassword);if(!input)return;
@@ -603,7 +673,7 @@ function formError(form,message){
  try{box.scrollIntoView?.({block:'nearest'})}catch(ignore){}
  return box;
 }
-function dialog(title,body,submit,{label='Save'}={}){
+function dialog(title,body,submit,{label='Save',success='Saved successfully'}={}){
  openModal(`<form id="form" novalidate><h2 id="modalTitle">${title}</h2>${body}<div class="modal-actions"><button type="button" id="close">Close</button>${submit?`<button type="submit" class="primary">${label}</button>`:''}</div></form>`);
  attachValidation(modalEl);wirePasswordToggles(modalEl);
  const form=$('#form');
@@ -615,12 +685,12 @@ function dialog(title,body,submit,{label='Save'}={}){
   form.dataset.busy='1';
   const btn=form.querySelector('button[type="submit"]');
   const restore=busy(btn,'Saving...');
-  try{const result=await submit(new FormData(form));if(result===false)return;closeModal();await render();notify('Saved successfully')}
+  try{const result=await submit(new FormData(form));if(result===false)return;closeModal();await render();notify(success)}
   /* Show the failure inside the open dialog: #toast sits below the modal
      overlay (z-index 3000 vs 4000), so a toast raised while the form is open is
      hidden behind it and the form looks like it silently did nothing. */
   catch(err){formError(form,err?.message||'Could not save the record.')}
-  finally{delete form.dataset.busy;if(btn.isConnected)restore()}
+  finally{delete form.dataset.busy;if(btn.isConnected){restore();refreshSubmitState(form)}}
  };
 }
 
@@ -711,12 +781,13 @@ function similarPartners(name){
   return q.includes(n)||n.includes(q)||editDistance(n,q)<=(min<5?1:2);
  }).sort((a,b)=>editDistance(n,normPartner(a))-editDistance(n,normPartner(b))).slice(0,3);
 }
-function partnerForm(){
- dialog('Add partner',`
+function partnerForm(currentName=''){
+ const isEdit=!!currentName;
+ dialog(isEdit?'Edit partner':'Add partner',`
   <div class="form-group">
     <label for="newPartnerName">Partner name</label>
-    <input id="newPartnerName" name="name" type="text" required data-required="1" data-validate="text" data-rule="partner" maxlength="160" autocomplete="off" placeholder="e.g. Panpacific University">
-    <p class="form-hint">Add a partner to the directory before recording its MOA.</p>
+    <input id="newPartnerName" name="name" type="text" required data-required="1" data-validate="text" data-rule="partner" maxlength="160" autocomplete="off" value="${esc(currentName)}" placeholder="e.g. Panpacific University">
+    <p class="form-hint">${isEdit?'The new name is saved on the partner and all of its existing MOAs.':'Add a partner to the directory before recording its MOA.'}</p>
     <p class="field-error" hidden></p>
   </div>
  `,async f=>{
@@ -724,16 +795,28 @@ function partnerForm(){
   if(!name)throw Error('Enter the partner name.');
   if(name.length>160)throw Error('Partner name is too long.');
   if(!PARTNER_RE.test(name))throw Error('Partner name can only use letters, numbers, spaces and . , \' & ( ) / # + - .');
-  const existing=partners.find(p=>p.toLowerCase()===name.toLowerCase());
+  const existing=partners.find(p=>p.toLowerCase()===name.toLowerCase()&&p!==currentName);
   if(existing)throw Error(`“${existing}” is already in the partner list.`);
-  const {error}=await s.from('partners').insert({name});
-  if(error){
-   if(String(error.code)==='23505'||/duplicate key|unique|already exists/i.test(String(error.message)))throw Error('That partner is already in the list.');
-   throw error;
+  if(isEdit){
+   if(name===currentName)return;
+   /* The RPC renames the directory row and every MOA with the old name in one
+      transaction. It also re-checks the role and duplicate name server-side. */
+   const result=await s.rpc('rename_partner',{p_old_name:currentName,p_new_name:name});
+   if(result.error){
+    const m=String(result.error.message||result.error);
+    if(/could not find the function|does not exist|PGRST202|42883/i.test(m))throw Error('The partner edit database function is missing. Run supabase/partner-edit-and-moa-files.sql in Supabase SQL Editor, then retry.');
+    throw result.error;
+   }
+  }else{
+   const {error}=await s.from('partners').insert({name});
+   if(error){
+    if(String(error.code)==='23505'||/duplicate key|unique|already exists/i.test(String(error.message)))throw Error('That partner is already in the list.');
+    throw error;
+   }
+   partners.push(name);
+   partners.sort((a,b)=>a.localeCompare(b,'en',{sensitivity:'base'}));
   }
-  partners.push(name);
-  partners.sort((a,b)=>a.localeCompare(b,'en',{sensitivity:'base'}));
- },{label:'Add partner'});
+ },{label:isEdit?'Save changes':'Add partner',success:isEdit?'Partner updated successfully.':'Partner added successfully.'});
 }
 function recordForm(r={}){
  const isNew=!r.id;
@@ -760,7 +843,7 @@ function recordForm(r={}){
   <div class="form-group"><label for="partnerCategory">Category</label><select id="partnerCategory" name="category" required data-required="1" data-validate="select">${catOptions}</select><p class="field-error" hidden></p></div>
   <div class="form-group"><label for="moaSigned">Date signed</label><input id="moaSigned" type="date" name="signed" required data-required="1" data-validate="date" data-rule="date" data-no-future="1" value="${esc(r.signed||'')}" max="${todayPH()}"><p class="field-error" hidden></p></div>
   <div class="form-group"><label for="moaExpiry">Expiration date <span class="optional">(optional)</span></label><input id="moaExpiry" type="date" name="expiry" data-validate="date" data-rule="date" data-expiry="1" value="${esc(r.expiry||'')}" min="${esc(r.signed||'')}"><p class="form-hint">Leave empty if the MOA has no expiration date.</p><p class="field-error" hidden></p></div>
-  <div class="form-group"><label for="moaFile">Signed MOA copy <span class="optional">(optional PDF, max 10 MB)</span></label><input id="moaFile" type="file" name="file" accept="application/pdf" data-validate="file"><p class="field-error" hidden></p></div>
+  <div class="form-group"><label for="moaFile">Signed MOA copy <span class="optional">(optional PDF, max 10 MB)</span></label><input id="moaFile" type="file" name="file" accept="application/pdf" data-validate="file">${r.file_path?`<p class="form-hint">Current file: <b>${esc(r.file_name||fileNameFromPath(r.file_path))}</b>. Choose a PDF only to replace it; leave empty to keep it.</p>`:''}<p class="field-error" hidden></p></div>
   <p class="form-hint">Status is not entered here. It is computed from the current Philippine date: Active until the expiration date passes, then Inactive. An MOA without an expiration date stays Active until the Authorized Staff mark it Inactive.</p>
  `,async f=>{
   const title=clean(f.get('title'));
@@ -771,32 +854,69 @@ function recordForm(r={}){
   if(typed.length>160)throw Error('Partner name is too long.');
   if(!PARTNER_RE.test(typed))throw Error('Partner name can only use letters, numbers, spaces and . , \' & ( ) / # + - .');
   const known=partners.find(p=>p.toLowerCase()===typed.toLowerCase());
+  /* FormData reads an <input type="date"> as ISO yyyy-mm-dd regardless of the
+     dd/mm/yyyy shown by the browser. Empty optional expiration stays null. */
   const signed=String(f.get('signed')||'').trim();
   const expiry=String(f.get('expiry')||'').trim();
   const dept=String(f.get('dept')||'').trim();
   const category=String(f.get('category')||'').trim();
   if(!dept||!category||!signed)throw Error('Complete the required fields.');
+  if(!isDate(signed)||signed>todayPH())throw Error('Choose a valid date signed that is not in the future.');
+  if(expiry&&!isDate(expiry))throw Error('Choose a valid expiration date.');
   if(expiry&&expiry<signed)throw Error('Expiration date cannot be earlier than the date signed.');
   const payload={title,name:known||typed,dept,category,signed,expiry:expiry||null};
   const similar=known?[]:similarPartners(payload.name);
   if(similar.length&&!confirm(`This partner name looks like an existing one:\n\n${similar.join('\n')}\n\nSave “${payload.name}” as a new partner anyway?`))return false;
-  const file=f.get('file');
-  if(file&&file.size){
-   if(file.size>10*1024*1024)throw Error('The PDF must be 10 MB or smaller.');
-   const path=crypto.randomUUID()+'.pdf';
-   check(await s.storage.from('moa-documents').upload(path,file,{contentType:'application/pdf'}));
-   payload.file_path=path;
-  }
-  if(!known)await ensurePartner(payload.name);
-  await api('/api/moas',{...payload,id:r.id,action:r.id?'update':'create'});
-  if(!known&&!partners.some(p=>p.toLowerCase()===payload.name.toLowerCase())){
-   partners.push(payload.name);
-   partners.sort((a,b)=>a.localeCompare(b,'en',{sensitivity:'base'}));
+  let uploadedPath=null;
+  try{
+   const file=f.get('file');
+   if(file&&typeof file.name==='string'&&file.name){
+    const fileMessage=moaFileError(file);
+    if(fileMessage)throw Error(fileMessage);
+    const fileName=storageFileName(file.name);
+    const path=`${crypto.randomUUID()}/${fileName}`;
+    check(await s.storage.from('moa-documents').upload(path,file,{contentType:'application/pdf',upsert:false}));
+    uploadedPath=path;
+    payload.file_path=path;
+    let displayName=clean(file.name).replace(/[\\/]/g,'_').slice(0,255);
+    if(!/\.pdf$/i.test(displayName))displayName=fileName;
+    payload.file_name=displayName||fileName;
+   }
+   if(!known)await ensurePartner(payload.name);
+   await api('/api/moas',{...payload,id:r.id,action:r.id?'update':'create'});
+   if(!known&&!partners.some(p=>p.toLowerCase()===payload.name.toLowerCase())){
+    partners.push(payload.name);
+    partners.sort((a,b)=>a.localeCompare(b,'en',{sensitivity:'base'}));
+   }
+  }catch(err){
+   /* Remove only the newly uploaded object if the record was not saved; the
+      server does the same and removes the replaced old file after a success. */
+   if(uploadedPath)try{await s.storage.from('moa-documents').remove([uploadedPath])}catch(ignore){}
+   throw err;
   }
  },{label:isNew?'Save MOA':'Update MOA'});
  wirePartnerCombo();
 }
+async function wireSignedCopy(r){
+ const status=$('#fileStatus');
+ try{
+  const name=r.file_name||fileNameFromPath(r.file_path);
+  const bucket=s.storage.from('moa-documents');
+  const view=check(await bucket.createSignedUrl(r.file_path,60*60));
+  const download=check(await bucket.createSignedUrl(r.file_path,60*60,{download:name}));
+  const open=$('#openFile'), save=$('#downloadFile'), frame=$('#pdfPreview');
+  if(!open||!save||!frame)return;
+  open.href=view.signedUrl;open.removeAttribute('aria-disabled');
+  save.href=download.signedUrl;save.setAttribute('download',name);save.removeAttribute('aria-disabled');
+  frame.src=view.signedUrl;frame.hidden=false;
+  if(status)status.hidden=true;
+ }catch(e){
+  if(status){status.className='field-error';status.hidden=false;status.textContent=e.message||'Could not open the signed copy.'}
+ }
+}
 function detail(r){
+ const hasFile=!!r.file_path;
+ const name=r.file_name||fileNameFromPath(r.file_path);
  dialog('Agreement details',`<div class="detail-grid">
   <p><span>MOA title</span><b>${esc(r.title||'—')}</b></p>
   <p><span>Partner</span><b>${esc(r.name)}</b></p>
@@ -807,8 +927,17 @@ function detail(r){
   <p><span>Status</span><b><span class="pill ${r.status}">${esc(r.status)}</span>${r.marked_inactive?' <span class="pill manual">Marked inactive</span>':''}</b></p>
   ${r.marked_inactive?`<p><span>Inactive reason</span><b>${esc(r.inactive_reason||'—')}</b></p><p><span>Inactive date</span><b>${esc(r.inactive_date||'—')}</b></p>`:''}
  </div>
- <h3>Renewal history</h3>${(r.history||[]).map(h=>`<p>${esc(h.signed)} – ${esc(h.expiry)}</p>`).join('')||'<p class="muted">No previous dates.</p>'}${r.file_path?'<button type="button" id="file" class="btn-outline">Open signed MOA</button>':''}`,null);
- if(r.file_path)$('#file').onclick=async()=>{try{const a=check(await s.storage.from('moa-documents').createSignedUrl(r.file_path,60));location.href=a.signedUrl}catch(e){notify(e.message)}};
+ <h3>Renewal history</h3>${(r.history||[]).map(h=>`<p>${esc(h.signed)} – ${esc(h.expiry)}</p>`).join('')||'<p class="muted">No previous dates.</p>'}
+ <section class="signed-file" aria-labelledby="signedFileTitle"><h3 id="signedFileTitle">Signed MOA copy</h3>
+  ${hasFile?`<p class="file-name"><b>${esc(name)}</b></p>
+   <div class="file-actions">
+    <a id="openFile" class="btn btn-outline" target="_blank" rel="noopener noreferrer" aria-disabled="true">Open in new tab</a>
+    <a id="downloadFile" class="btn btn-outline" aria-disabled="true">Download</a>
+   </div>
+   <iframe id="pdfPreview" class="pdf-frame" title="Signed MOA PDF preview" hidden></iframe>
+   <p id="fileStatus" class="form-hint" role="status">Preparing secure preview…</p>`:'<p class="muted">No signed copy uploaded.</p>'}
+ </section>`,null);
+ if(hasFile)wireSignedCopy(r);
 }
 const visible=()=>records.filter(r=>(page==='Archive'?r.archived:!r.archived)&&(!filter.q||`${r.title||''} ${r.name}`.toLowerCase().includes(filter.q.toLowerCase()))&&(!filter.dept||r.dept===filter.dept)&&(!filter.category||r.category===filter.category)&&(!filter.status||r.status===filter.status));
 function rowActions(r){
@@ -859,6 +988,29 @@ async function api(path,body){
  }
  return d;
 }
+let excelJsPromise=null;
+function loadExcelJS(){
+ if(window.ExcelJS?.Workbook)return Promise.resolve(window.ExcelJS);
+ if(!excelJsPromise)excelJsPromise=new Promise((resolve,reject)=>{
+  const script=document.createElement('script');
+  script.src='vendor/exceljs.min.js';
+  script.async=true;
+  script.onload=()=>window.ExcelJS?.Workbook?resolve(window.ExcelJS):reject(Error('Excel export library did not load.'));
+  script.onerror=()=>{excelJsPromise=null;reject(Error('Excel export library did not load.'))};
+  document.head.appendChild(script);
+ });
+ return excelJsPromise;
+}
+async function exportExcelReport(){
+ /* visible() applies the search, department, category and status filters. */
+ check(await s.rpc('log_report'));
+ const ExcelJS=await loadExcelJS();
+ const {buffer}=await createMoaWorkbook(ExcelJS,visible());
+ const url=URL.createObjectURL(new Blob([buffer],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
+ const a=document.createElement('a');
+ a.href=url;a.download=reportFileName(todayPH());document.body.appendChild(a);a.click();a.remove();
+ setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
 async function view(){const v=$('#view');
  if(page==='Dashboard'){
   const live=records.filter(r=>!r.archived);
@@ -867,30 +1019,38 @@ async function view(){const v=$('#view');
    return {dept:d,total:rows.length,active:rows.filter(r=>r.status==='Active').length,inactive:rows.filter(r=>r.status==='Inactive').length};
   });
   v.innerHTML=`<div class="stats">${[
-    ['Total partnerships',live.length],
-    ['Active',live.filter(r=>r.status==='Active').length],
-    ['Inactive',live.filter(r=>r.status==='Inactive').length],
-    ['Local',live.filter(r=>r.category==='Local').length],
-    ['International',live.filter(r=>r.category==='International').length],
-    ['Expiring soon',live.filter(r=>r.expiring).length]
-   ].map(([a,b])=>`<div class="card"><small>${a}</small><h1>${b}</h1></div>`).join('')}</div>
-   <h2>MOAs per department</h2><div class="table-wrap"><table><thead><tr><th>Department</th><th>Total</th><th>Active</th><th>Inactive</th></tr></thead><tbody>${perDept.map(d=>`<tr><td data-label="Department">${esc(d.dept)}</td><td data-label="Total">${d.total}</td><td data-label="Active">${d.active}</td><td data-label="Inactive">${d.inactive}</td></tr>`).join('')}</tbody></table></div>
-   <h2>Upcoming expiration</h2>${table(live.filter(r=>r.expiring).slice(0,10))}`;
+    ['Total partnerships',live.length,'total'],
+    ['Active',live.filter(r=>r.status==='Active').length,'active'],
+    ['Inactive',live.filter(r=>r.status==='Inactive').length,'inactive'],
+    ['Local',live.filter(r=>r.category==='Local').length,'local'],
+    ['International',live.filter(r=>r.category==='International').length,'international'],
+    ['Expiring soon',live.filter(r=>r.expiring).length,'expiring']
+   ].map(([label,value,token])=>`<div class="card stat-card stat-${token}"><small>${esc(label)}</small><h1>${value}</h1></div>`).join('')}</div>
+   <section class="dashboard-section"><h2>MOAs per department</h2><div class="table-wrap"><table><thead><tr><th>Department</th><th>Total</th><th>Active</th><th>Inactive</th></tr></thead><tbody>${perDept.map(d=>`<tr><td data-label="Department">${esc(d.dept)}</td><td data-label="Total">${d.total}</td><td data-label="Active">${d.active}</td><td data-label="Inactive">${d.inactive}</td></tr>`).join('')}</tbody></table></div></section>
+   <section class="dashboard-section"><h2>Upcoming expiration</h2>${table(live.filter(r=>r.expiring).slice(0,10))}</section>`;
   bindRows();return;
  }
 if(page==='Partners'){
-  v.innerHTML=`<div class="partners-toolbar"><input id="q" placeholder="Search partner" value="${esc(filter.q)}">${edit()?'<button class="primary" id="addPartner">Add partner</button>':''}</div><p id="count"></p><div class="table-wrap"><table><thead><tr><th>Partner</th><th>MOAs</th><th>Departments</th></tr></thead><tbody id="partnerRows"></tbody></table></div>`;
+  const canEdit=edit(), cols=canEdit?4:3;
+  v.innerHTML=`<div class="partners-toolbar"><input id="q" placeholder="Search partner" value="${esc(filter.q)}">${canEdit?'<button class="primary" id="addPartner">Add partner</button>':''}</div><p id="count"></p><div class="table-wrap"><table><thead><tr><th>Partner</th><th>MOAs</th><th>Departments</th>${canEdit?'<th>Actions</th>':''}</tr></thead><tbody id="partnerRows"></tbody></table></div>`;
+  let currentRows=[];
   const draw=()=>{
    const q=filter.q.trim().toLowerCase();
-   const rows=partners.filter(p=>!q||p.toLowerCase().includes(q)).map(name=>{
+   currentRows=partners.filter(p=>!q||p.toLowerCase().includes(q)).map(name=>{
     const mine=records.filter(r=>r.name===name);
     return {name,total:mine.length,depts:[...new Set(mine.map(r=>r.dept))].sort().join(', ')||'—'};
    });
-   $('#count').textContent=rows.length+' partners';
-   $('#partnerRows').innerHTML=rows.map(r=>`<tr><td data-label="Partner">${esc(r.name)}</td><td data-label="MOAs">${r.total}</td><td data-label="Departments">${esc(r.depts)}</td></tr>`).join('')||'<tr><td colspan="3">No partners found.</td></tr>';
+   $('#count').textContent=currentRows.length+' partners';
+   $('#partnerRows').innerHTML=currentRows.map((r,i)=>`<tr><td data-label="Partner">${esc(r.name)}</td><td data-label="MOAs">${r.total}</td><td data-label="Departments">${esc(r.depts)}</td>${canEdit?`<td data-label="Actions"><button data-partner-edit="${i}">Edit</button></td>`:''}</tr>`).join('')||`<tr><td colspan="${cols}">No partners found.</td></tr>`;
   };
   $('#q').oninput=e=>{filter.q=e.target.value;draw()};
-  if($('#addPartner'))$('#addPartner').onclick=partnerForm;
+  if($('#addPartner'))$('#addPartner').onclick=()=>partnerForm();
+  if(canEdit)$('#partnerRows').onclick=e=>{
+   const button=e.target.closest('[data-partner-edit]');
+   if(!button)return;
+   const row=currentRows[Number(button.dataset.partnerEdit)];
+   if(row)partnerForm(row.name);
+  };
   draw();return;
  }
  if(page==='Notifications'){
@@ -920,16 +1080,48 @@ if(page==='Partners'){
     profile.name=name;
    },{label:'Save name'});
   $('#changePw').onclick=()=>dialog('Change your password',
-   pwField('myPassword','password',{label:'New password',autocomplete:'new-password',placeholder:'Enter a new password',rules:true,msgRequired:'Enter your new password.'})+
+   passwordSet('change',{confirmLabel:'Confirm password'})+
    '<p class="form-hint">Minimum 8 characters with at least 1 uppercase letter and 1 special character. You stay signed in on this device.</p>',
-   async f=>{check(await api('/api/accounts',{action:'self',id:profile.id,password:f.get('password')}))},{label:'Change password'});
+   async f=>{
+    const password=String(f.get('password')||''),confirmPassword=String(f.get('confirmPassword')||'');
+    if(password!==confirmPassword)throw Error(PW_MATCH_MSG);
+    check(await api('/api/accounts',{action:'self',id:profile.id,password,confirmPassword}));
+   },{label:'Change password',success:'Password changed successfully.'});
   return;
  }
- if(page==='Accounts'){const users=check(await s.from('profiles').select('*').order('name'));const canEdit=u=>u.id!==profile.id&&(superUser()||u.role!=='super_admin');v.innerHTML=`<div class="actions"><button class="primary" id="add">Create account</button></div><div class="table-wrap"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Actions</th></tr></thead><tbody>${users.map(u=>`<tr><td data-label="Name">${esc(u.name)}</td><td data-label="Email">${esc(u.email)}</td><td data-label="Role">${roles[u.role]||esc(u.role)}</td><td data-label="Status">${u.active?'Active':'Deactivated'}</td><td data-label="Actions">${canEdit(u)?`<button data-account="${u.id}">Edit</button>`:''}</td></tr>`).join('')||'<tr><td colspan="5">No accounts visible.</td></tr>'}</tbody></table></div>`;const form=(u={})=>dialog(u.id?'Edit account':'Create account',`<div class="form-group"><label for="acctName">Name</label><input id="acctName" name="name" required data-required="1" data-validate="name" data-rule="letters" autocomplete="off" value="${esc(u.name||'')}" placeholder="Juan Dela Cruz"><p class="form-hint">Letters only, including space, hyphen, apostrophe and period.</p><p class="field-error" hidden></p></div><div class="form-group"><label for="acctEmail">University Email</label><input id="acctEmail" name="email" type="email" inputmode="email" required data-required="1" data-validate="email" autocomplete="off" autocapitalize="none" spellcheck="false" value="${esc(u.email||'')}" placeholder="you@panpacificu.edu.ph"><p class="field-error" hidden></p></div>${u.id?`${pwField('acctPassword','password',{label:'Reset password <span class="optional">(optional)</span>',autocomplete:'new-password',placeholder:'Leave empty to keep the current password',required:false,rules:true})}<p class="form-hint">Fill this in only to give the account a new temporary password: 8+ characters with 1 uppercase letter and 1 special character. Tell the user to change it after signing in.</p>`:pwField('acctPassword','password',{label:'Temporary password',autocomplete:'new-password',placeholder:'Set a temporary password',rules:true,msgRequired:'Set a temporary password.'})}<div class="form-group"><label for="acctRole">Role</label><select id="acctRole" name="role" required data-required="1" data-validate="select">${Object.entries(roles).filter(([k])=>superUser()||k!=='super_admin').map(([k,n])=>`<option value="${k}" ${k===u.role?'selected':''}>${n}</option>`).join('')}</select><p class="field-error" hidden></p></div><div class="form-group"><label for="acctDept">Department <span class="optional">(required for Dean)</span></label><select id="acctDept" name="dept"><option value="">No department</option>${departments.map(d=>`<option ${d===u.dept?'selected':''}>${esc(d)}</option>`).join('')}</select><p class="form-hint">Used for the Dean's department notifications.</p><p class="field-error" hidden></p></div>${u.id?`<div class="form-group"><label for="acctActive">Status</label><select id="acctActive" name="active" data-validate="select"><option value="true" ${u.active?'selected':''}>Active</option><option value="false" ${!u.active?'selected':''}>Deactivated</option></select><p class="field-error" hidden></p></div>`:''}`,f=>api('/api/accounts',{...Object.fromEntries(f),id:u.id,action:u.id?'edit':'create',active:f.get('active')==='true'}),{label:u.id?'Save changes':'Create account'});$('#add').onclick=()=>form();document.querySelectorAll('[data-account]').forEach(b=>b.onclick=()=>form(users.find(u=>u.id===b.dataset.account)));return}
+ if(page==='Accounts'){
+  const users=check(await s.from('profiles').select('*').order('name'));
+  const canEdit=u=>u.id!==profile.id&&(superUser()||u.role!=='super_admin');
+  v.innerHTML=`<div class="actions"><button class="primary" id="add">Create account</button></div><div class="table-wrap"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Actions</th></tr></thead><tbody>${users.map(u=>`<tr><td data-label="Name">${esc(u.name)}</td><td data-label="Email">${esc(u.email)}</td><td data-label="Role">${roles[u.role]||esc(u.role)}</td><td data-label="Status">${u.active?'Active':'Deactivated'}</td><td data-label="Actions">${canEdit(u)?`<button data-account="${u.id}">Edit</button>`:''}</td></tr>`).join('')||'<tr><td colspan="5">No accounts visible.</td></tr>'}</tbody></table></div>`;
+  const form=(u={})=>dialog(u.id?'Edit account':'Create account',`<div class="form-group"><label for="acctName">Name</label><input id="acctName" name="name" required data-required="1" data-validate="name" data-rule="letters" autocomplete="off" value="${esc(u.name||'')}" placeholder="Juan Dela Cruz"><p class="form-hint">Letters only, including space, hyphen, apostrophe and period.</p><p class="field-error" hidden></p></div><div class="form-group"><label for="acctEmail">University Email</label><input id="acctEmail" name="email" type="email" inputmode="email" required data-required="1" data-validate="email" autocomplete="off" autocapitalize="none" spellcheck="false" value="${esc(u.email||'')}" placeholder="you@panpacificu.edu.ph"><p class="field-error" hidden></p></div>${passwordSet('acct',{
+    required:!u.id,optionalConfirm:!!u.id,
+    newLabel:u.id?'New password <span class="optional">(optional)</span>':'New password',
+    confirmLabel:u.id?'Confirm password <span class="optional">(optional)</span>':'Confirm password',
+    newPlaceholder:u.id?'Leave empty to keep the current password':'Set a temporary password',
+    confirmPlaceholder:u.id?'Enter the new password again only if resetting':'Enter the temporary password again'
+  })}${u.id?'<p class="form-hint">Fill both password fields only to give the account a new temporary password. Tell the user to change it after signing in.</p>':''}<div class="form-group"><label for="acctRole">Role</label><select id="acctRole" name="role" required data-required="1" data-validate="select">${Object.entries(roles).filter(([k])=>superUser()||k!=='super_admin').map(([k,n])=>`<option value="${k}" ${k===u.role?'selected':''}>${n}</option>`).join('')}</select><p class="field-error" hidden></p></div><div class="form-group"><label for="acctDept">Department <span class="optional">(required for Dean)</span></label><select id="acctDept" name="dept"><option value="">No department</option>${departments.map(d=>`<option ${d===u.dept?'selected':''}>${esc(d)}</option>`).join('')}</select><p class="form-hint">Used for the Dean's department notifications.</p><p class="field-error" hidden></p></div>${u.id?`<div class="form-group"><label for="acctActive">Status</label><select id="acctActive" name="active" data-validate="select"><option value="true" ${u.active?'selected':''}>Active</option><option value="false" ${!u.active?'selected':''}>Deactivated</option></select><p class="field-error" hidden></p></div>`:''}`,async f=>{
+   const payload=Object.fromEntries(f);
+   if(String(payload.password||'')!==String(payload.confirmPassword||''))throw Error(PW_MATCH_MSG);
+   return api('/api/accounts',{...payload,id:u.id,action:u.id?'edit':'create',active:f.get('active')==='true'});
+  },{label:u.id?'Save changes':'Create account'});
+  $('#add').onclick=()=>form();
+  document.querySelectorAll('[data-account]').forEach(b=>b.onclick=()=>form(users.find(u=>u.id===b.dataset.account)));
+  return;
+ }
 if(page==='Audit log'){const logs=check(await s.from('audit_logs').select('*').order('created_at',{ascending:false}).limit(200));v.innerHTML=`<div class="table-wrap"><table><thead><tr><th>Time</th><th>Actor ID</th><th>Action</th><th>Module</th><th>Detail</th></tr></thead><tbody>${logs.map(l=>`<tr><td data-label="Time">${esc(l.created_at)}</td><td data-label="Actor ID">${esc(l.actor)}</td><td data-label="Action">${esc(l.action)}</td><td data-label="Module">${esc(l.kind)}</td><td data-label="Detail">${esc(l.detail)}</td></tr>`).join('')}</tbody></table></div>`;return}
 if(page==='Settings'){v.innerHTML=`<div class="card"><form id="settings" novalidate><div class="form-group"><label for="days">Expiration warning period (days)</label><input id="days" name="days" type="number" inputmode="numeric" min="1" max="365" value="${days}" required data-required="1" data-rule="digits" data-validate="number"><p class="field-error" hidden></p></div><button class="primary">Save</button></form></div><div class="card"><h2>Departments</h2><p>${departments.map(esc).join(' · ')}</p><form id="dept" novalidate><div class="form-group"><label for="deptName">Add department</label><input id="deptName" name="name" required data-required="1" data-validate="text" data-rule="alnum" placeholder="e.g. College of Engineering"><p class="field-error" hidden></p></div><button>Add</button></form></div>`;attachValidation(v);$('#settings').onsubmit=async e=>{e.preventDefault();if(!checkForm(e.target))return;try{check(await s.from('settings').update({days:Number(new FormData(e.target).get('days'))}).eq('id',1));await render()}catch(e){notify(e.message)}};$('#dept').onsubmit=async e=>{e.preventDefault();if(!checkForm(e.target))return;try{check(await s.from('departments').insert({name:clean(new FormData(e.target).get('name'))}));await render()}catch(e){notify(e.message)}};return}
 if(!['MOAs','Archive','Reports'].includes(page))return;
-v.innerHTML=`<div class="filters"><input id="q" placeholder="Search MOA title or partner" value="${esc(filter.q)}"><select id="dept"><option value="">All departments</option>${options(departments,filter.dept)}</select><select id="category"><option value="">All categories</option>${options(['Local','International'],filter.category)}</select><select id="status"><option value="">All statuses</option>${options(['Active','Inactive'],filter.status)}</select></div><div class="actions">${edit()&&page==='MOAs'?'<button class="primary" id="add">Add MOA</button>':''}${page==='Reports'?'<button id="csv">Export CSV</button><button id="print">Print / Save PDF</button>':''}</div>${page==='Archive'?'<p class="form-hint">Archived records are kept and can be restored.</p>':''}<p id="count"></p><div id="rows"></div>`;const refresh=()=>{const rows=visible();$('#count').textContent=rows.length+' records';$('#rows').innerHTML=table(rows);bindRows()};for(const k of ['q','dept','category','status'])$('#'+k).oninput=e=>{filter[k]=e.target.value;refresh()};refresh();if($('#add'))$('#add').onclick=()=>recordForm();if($('#csv'))$('#csv').onclick=async()=>{try{check(await s.rpc('log_report'));const cell=x=>'"'+String(x??'').replace(/^[=+@\-]/,"'$&").replaceAll('"','""')+'"';const csv=[['MOA title','Partner','Department','Category','Signed','Expires','Status'],...visible().map(r=>[r.title||'',r.name,r.dept,r.category,r.signed,r.expiry||'',r.status])].map(r=>r.map(cell).join(',')).join('\r\n');const url=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));const a=document.createElement('a');a.href=url;a.download='partnership-report.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}catch(e){notify(e.message)}};if($('#print'))$('#print').onclick=async()=>{try{check(await s.rpc('log_report'));window.print()}catch(e){notify(e.message)}}}
+v.innerHTML=`<div class="filters"><input id="q" placeholder="Search MOA title or partner" value="${esc(filter.q)}"><select id="dept"><option value="">All departments</option>${options(departments,filter.dept)}</select><select id="category"><option value="">All categories</option>${options(['Local','International'],filter.category)}</select><select id="status"><option value="">All statuses</option>${options(['Active','Inactive'],filter.status)}</select></div><div class="actions">${edit()&&page==='MOAs'?'<button class="primary" id="add">Add MOA</button>':''}${page==='Reports'?'<button id="excel">Export Excel</button><button id="print">Print / Save PDF</button>':''}</div>${page==='Archive'?'<p class="form-hint">Archived records are kept and can be restored.</p>':''}<p id="count"></p><div id="rows"></div>`;
+const refresh=()=>{const rows=visible();$('#count').textContent=rows.length+' records';$('#rows').innerHTML=table(rows);bindRows()};
+for(const k of ['q','dept','category','status'])$('#'+k).oninput=e=>{filter[k]=e.target.value;refresh()};
+refresh();
+if($('#add'))$('#add').onclick=()=>recordForm();
+if($('#excel'))$('#excel').onclick=async()=>{
+ const btn=$('#excel'),restore=busy(btn,'Preparing Excel...');
+ try{await exportExcelReport()}catch(e){notify(e.message)}finally{restore()}
+};
+if($('#print'))$('#print').onclick=async()=>{try{check(await s.rpc('log_report'));window.print()}catch(e){notify(e.message)}};
+}
 try{
  const cfg=await fetch('/api/config').then(r=>r.json()).catch(()=>({}));
  if(!cfg.url||!cfg.key)throw Error('Missing Supabase environment variables. See README.');

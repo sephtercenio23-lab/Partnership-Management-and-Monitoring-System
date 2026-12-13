@@ -21,6 +21,21 @@ const nameOk=v=>NAME_RE.test(String(v||'').trim())&&String(v||'').trim().length<
 
 function bad(message){const e=Error(message);e.status=400;return e}
 
+/* A password may only be set when both fields match. `required` is true for
+   creation, self-service changes and dedicated resets; an empty pair is valid
+   on an account edit, where it means "keep the current password". */
+export function validatePasswordConfirmation(password,confirmPassword,{required=false}={}){
+  const pw=String(password??''), confirm=String(confirmPassword??'');
+  if(!pw){
+    if(required)throw bad('Enter the new password.');
+    if(confirm)throw bad('Passwords do not match.');
+    return;
+  }
+  if(!pwOk(pw))throw bad(PW_MSG);
+  if(!confirm)throw bad('Confirm the new password.');
+  if(pw!==confirm)throw bad('Passwords do not match.');
+}
+
 /* Missing column / relation / function = the Supabase project was never given
    the current schema. Translate it into an instruction the operator can act on
    instead of returning a bare 400 that the browser only prints to the console. */
@@ -69,7 +84,7 @@ function validateNewAccount(b){
   if(!emailOk(email))throw bad(EMAIL_MSG);
   if(!ROLES.includes(role))throw bad('Choose a valid role.');
   if(role==='dean'&&!dept)throw bad('Choose the department of the Dean / Department Head.');
-  if(!pwOk(String(b.password||'')))throw bad(PW_MSG);
+  validatePasswordConfirmation(b.password,b.confirmPassword,{required:true});
   return {name,email,role,dept:role==='dean'?dept:null,password:String(b.password)};
 }
 
@@ -92,10 +107,10 @@ export default async function handler(req,res){
      service role, and it refuses any id other than the caller's own. */
   if(b.action==='self'){
     if(String(b.id||'')!==actor.id)return res.status(403).json({error:'You can only change your own account from My Account.'});
-    const name=clean(b.name), password=String(b.password||'');
-    if(!name&&!password)throw bad('Nothing to update.');
+    const name=clean(b.name), password=String(b.password||''), confirmPassword=String(b.confirmPassword||'');
+    if(!name&&!password&&!confirmPassword)throw bad('Nothing to update.');
     if(name&&!nameOk(name))throw bad('Name must contain letters only (space, hyphen, apostrophe and period are allowed).');
-    if(password&&!pwOk(password))throw bad(PW_MSG);
+    if(password||confirmPassword)validatePasswordConfirmation(password,confirmPassword,{required:true});
     if(password){
       const pr=await s.auth.admin.updateUserById(actor.id,{password});
       if(pr.error)throw pr.error;
@@ -143,14 +158,14 @@ export default async function handler(req,res){
     if(b.action==='edit'){
       const name=clean(b.name), role=String(b.role||'');
       const email=String(b.email||'').trim().toLowerCase();
-      const password=String(b.password||'');
+      const password=String(b.password||''), confirmPassword=String(b.confirmPassword||'');
       const dept=role==='dean'?clean(b.dept):null;
       if(!name)throw bad('Enter the full name.');
       if(!nameOk(name))throw bad('Name must contain letters only (space, hyphen, apostrophe and period are allowed).');
       if(!email)throw bad('Enter the university email.');
       if(!emailOk(email))throw bad(EMAIL_MSG);
-      /* An empty password in the edit dialog means "keep the current one". */
-      if(password&&!pwOk(password))throw bad(PW_MSG);
+      /* An empty pair in the edit dialog means "keep the current one". */
+      validatePasswordConfirmation(password,confirmPassword);
       if(!ROLES.includes(role)||!allowed.includes(role))throw bad('Choose a valid role.');
       if(role==='dean'&&!dept)throw bad('Choose the department of the Dean / Department Head.');
       /* Only the Super Admin may promote someone to Super Admin. */
@@ -183,7 +198,7 @@ export default async function handler(req,res){
     }
     else if(b.action==='password'){
       if(target.role==='super_admin'&&actor.role!=='super_admin')return res.status(403).json({error:'Only the Super Admin can reset a Super Admin password.'});
-      if(!pwOk(String(b.password||'')))throw bad(PW_MSG);
+      validatePasswordConfirmation(b.password,b.confirmPassword,{required:true});
       const r=await s.auth.admin.updateUserById(id,{password:String(b.password)});
       if(r.error)throw r.error;
     } else throw bad('Unknown action');
