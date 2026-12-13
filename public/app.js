@@ -209,6 +209,7 @@ function openModal(html){
 function closeModal(){
   if(!modalEl||!modalOpen)return;
   modalOpen=false;
+  if(modalEl.dataset.recoveryCleanup==='signout'){delete modalEl.dataset.recoveryCleanup;s.auth.signOut().catch(()=>{})}
   modalEl.classList.remove('open');
   modalEl.hidden=true;
   modalEl.innerHTML='';
@@ -272,42 +273,117 @@ function login(){
  wirePasswordToggles(f);
  $('#forgot').onclick=()=>forgotDialog(String(new FormData(f).get('email')||'').trim()||savedEmail);
 }
-/* Password reset by email (Supabase Auth). The reply never reveals whether the
-   address exists, so no account information leaks from this dialog. */
+/* Password reset uses Supabase Auth recovery OTPs (six digits by default).
+   The email template must render {{ .Token }} for users to enter the code here.
+   Initial/resend replies stay generic to avoid disclosing account existence. */
 function forgotDialog(email=''){
- openModal(`<form id="forgotForm" novalidate><h2 id="modalTitle">Reset your password</h2>
-  <p class="modal-text">Enter your university email. If an account exists for it, we will send a password reset link.</p>
-  <div class="modal-alert" id="forgotAlert" hidden></div>
-  <div class="form-group"><label for="forgotEmail">University Email</label><input id="forgotEmail" name="email" type="email" inputmode="email" required data-required="1" data-validate="email" data-msg-required="Enter your university email." autocomplete="username" autocapitalize="none" spellcheck="false" value="${esc(email)}" placeholder="you@panpacificu.edu.ph"><p class="field-error" hidden></p></div>
-  <div class="modal-actions"><button type="button" id="close">Close</button><button type="submit" class="primary">Send reset link</button></div>
- </form>`);
- attachValidation(modalEl);
- $('#close').onclick=()=>closeModal();
- const form=$('#forgotForm'),alertBox=$('#forgotAlert');
- form.onsubmit=async e=>{
-  e.preventDefault();
-  if(form.dataset.busy==='1')return;
-  if(!checkForm(form))return;
-  const addr=String(new FormData(form).get('email')).trim().toLowerCase();
-  if(!emailOk(addr)){showErr($('#forgotEmail'),EMAIL_MSG);return}
-  form.dataset.busy='1';
-  const btn=form.querySelector('button[type="submit"]');
-  const restore=busy(btn,'Sending...');
-  try{
-   const {error}=await s.auth.resetPasswordForEmail(addr,{redirectTo:location.origin});
-   if(error)throw error;
-   form.innerHTML=`<h2 id="modalTitle">Check your inbox</h2><p class="modal-text">If an account exists for <b>${esc(addr)}</b>, we will send a password reset link. The link expires in one hour.</p><p class="modal-text">Nothing after a few minutes? Check spam, or ask your administrator to reset it from Accounts.</p><div class="modal-actions"><button type="button" class="primary" id="done">Back to sign in</button></div>`;
-   $('#done').onclick=()=>closeModal();
-  }catch(err){
-   alertBox.hidden=false;
-   alertBox.textContent=/rate|too many/i.test(err.message)?'Too many attempts. Please wait a minute and try again.':(err.message||'Could not send the reset email.');
-  }finally{
-   delete form.dataset.busy;
-   if(btn.isConnected)restore();
+ const setStep=html=>{
+  const card=modalEl.querySelector('.modal-card');
+  if(card){
+   card.innerHTML=html;
+   const first=card.querySelector('input:not([type="hidden"]):not([disabled])');
+   if(first)setTimeout(()=>{try{first.focus({preventScroll:true})}catch(e){}},0);
   }
+  attachValidation(modalEl);
  };
+ const showEmailStep=(value='')=>{
+  setStep(`<form id="forgotForm" novalidate><h2 id="modalTitle">Reset your password</h2>
+   <p class="modal-text">Enter your university email. If an account exists for it, we will send a six-digit reset code.</p>
+   <div class="modal-alert" id="forgotAlert" hidden></div>
+   <div class="form-group"><label for="forgotEmail">University Email</label><input id="forgotEmail" name="email" type="email" inputmode="email" required data-required="1" data-validate="email" data-msg-required="Enter your university email." autocomplete="username" autocapitalize="none" spellcheck="false" value="${esc(value)}" placeholder="you@panpacificu.edu.ph"><p class="field-error" hidden></p></div>
+   <div class="modal-actions"><button type="button" id="close">Close</button><button type="submit" class="primary">Send reset code</button></div>
+  </form>`);
+  $('#close').onclick=()=>closeModal();
+  const form=$('#forgotForm');
+  form.onsubmit=async e=>{
+   e.preventDefault();
+   if(form.dataset.busy==='1'||!checkForm(form))return;
+   const addr=String(new FormData(form).get('email')).trim().toLowerCase();
+   if(!emailOk(addr)){showErr($('#forgotEmail'),EMAIL_MSG);return}
+   form.dataset.busy='1';
+   const btn=form.querySelector('button[type="submit"]'),restore=busy(btn,'Sending...');
+   try{
+    const {error}=await s.auth.resetPasswordForEmail(addr);
+    if(error)throw error;
+    showCodeStep(addr);
+   }catch(err){
+    const alertBox=$('#forgotAlert');alertBox.hidden=false;
+    alertBox.textContent=/rate|too many/i.test(err.message)?'Too many attempts. Please wait a minute and try again.':(err.message||'Could not send the reset code.');
+   }finally{delete form.dataset.busy;if(btn.isConnected)restore()}
+  };
+ };
+ const showCodeStep=addr=>{
+  setStep(`<form id="forgotCodeForm" novalidate><h2 id="modalTitle">Enter your reset code</h2>
+   <p class="modal-text">If an account exists for <b>${esc(addr)}</b>, we sent a six-digit code. Enter it below to continue.</p>
+   <div class="modal-alert" id="forgotCodeAlert" hidden></div>
+   <div class="form-group"><label for="resetCode">Six-digit code</label><input id="resetCode" name="token" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required data-required="1" data-validate="required" data-rule="digits" data-msg-required="Enter the six-digit code." placeholder="000000"><p class="field-error" hidden></p></div>
+   <div class="modal-actions"><button type="button" id="changeEmail">Change email</button><button type="button" id="resendCode">Resend code</button><button type="submit" class="primary">Verify code</button></div>
+  </form>`);
+  $('#changeEmail').onclick=()=>showEmailStep(addr);
+  $('#resendCode').onclick=async()=>{
+   const btn=$('#resendCode'),restore=busy(btn,'Sending...');
+   try{
+    const {error}=await s.auth.resetPasswordForEmail(addr);
+    if(error)throw error;
+    const alertBox=$('#forgotCodeAlert');alertBox.hidden=false;
+    alertBox.textContent='If an account exists, a new code has been sent. Use the most recent code.';
+   }catch(err){
+    const alertBox=$('#forgotCodeAlert');alertBox.hidden=false;
+    alertBox.textContent=/rate|too many/i.test(err.message)?'Too many attempts. Wait before requesting another code.':(err.message||'Could not resend the code.');
+   }finally{restore()}
+  };
+  const form=$('#forgotCodeForm');
+  form.onsubmit=async e=>{
+   e.preventDefault();
+   if(form.dataset.busy==='1'||!checkForm(form))return;
+   const token=String(new FormData(form).get('token')||'').trim();
+   if(!/^\d{6}$/.test(token)){
+    const input=$('#resetCode');showErr(input,'Enter the six-digit code from your email.');input.focus();return;
+   }
+   form.dataset.busy='1';
+   const btn=form.querySelector('button[type="submit"]'),restore=busy(btn,'Checking...');
+   try{
+    const {error}=await s.auth.verifyOtp({email:addr,token,type:'recovery'});
+    if(error)throw error;
+    showPasswordStep(addr);
+   }catch(err){
+    const alertBox=$('#forgotCodeAlert');alertBox.hidden=false;
+    alertBox.textContent=/rate|too many/i.test(err.message)?'Too many attempts. Wait a minute and try again.':'That code is incorrect or expired. Check it, request a new code if needed, and try again.';
+   }finally{delete form.dataset.busy;if(btn.isConnected)restore()}
+  };
+ };
+ const showPasswordStep=addr=>{
+  modalEl.dataset.recoveryCleanup='signout';
+  setStep(`<form id="forgotPasswordForm" novalidate><h2 id="modalTitle">Choose a new password</h2>
+   <p class="modal-text">The code was verified for <b>${esc(addr)}</b>. Enter and confirm your new password.</p>
+   <div class="modal-alert" id="forgotPasswordAlert" hidden></div>
+   ${pwField('forgotNewPassword','password',{label:'New password',autocomplete:'new-password',placeholder:'Enter a new password',rules:true,msgRequired:'Enter your new password.'})}
+   ${pwField('forgotConfirmPassword','confirmPassword',{label:'Confirm new password',autocomplete:'new-password',placeholder:'Enter the password again',rules:true,msgRequired:'Confirm your new password.'})}
+   <div class="modal-actions"><button type="button" id="close">Cancel</button><button type="submit" class="primary">Save new password</button></div>
+  </form>`);
+  $('#close').onclick=()=>{delete modalEl.dataset.recoveryCleanup;s.auth.signOut().catch(()=>{}).finally(closeModal)};
+  wirePasswordToggles(modalEl);
+  const form=$('#forgotPasswordForm');
+  form.onsubmit=async e=>{
+   e.preventDefault();
+   if(form.dataset.busy==='1'||!checkForm(form))return;
+   const data=new FormData(form),password=data.get('password'),confirm=data.get('confirmPassword');
+   if(password!==confirm){const alertBox=$('#forgotPasswordAlert');alertBox.hidden=false;alertBox.textContent='The passwords do not match.';return}
+   form.dataset.busy='1';
+   const btn=form.querySelector('button[type="submit"]'),restore=busy(btn,'Saving...');
+   try{
+    const {error}=await s.auth.updateUser({password});
+    if(error)throw error;
+    delete modalEl.dataset.recoveryCleanup;
+    await s.auth.signOut();closeModal();notify('Password updated. Sign in with your new password.');
+   }catch(err){
+    const alertBox=$('#forgotPasswordAlert');alertBox.hidden=false;alertBox.textContent=err.message||'Could not update your password. Request a new reset code and try again.';
+   }finally{delete form.dataset.busy;if(btn.isConnected)restore()}
+  };
+ };
+ openModal('');
+ showEmailStep(email);
 }
-
 async function signOut(){try{await s.auth.signOut()}catch(e){}records=[];notifications=[];unread=0;notifUnavailable=false;profile=null;me=null;document.body.classList.remove('open','sidebar-collapsed');login()}
 
 function recoveryPage(){
