@@ -4,7 +4,7 @@ injectSpeedInsights();
 const $=s=>document.querySelector(s), app=$('#app'), modalEl=$('#modal');
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const roles={dean:'Dean / Department Head',staff:'Partnership Office Director / Authorized Staff',admin:'Admin',super_admin:'Super Admin'};
-let cfg,s,profile,records=[],departments=[],partners=[],days=30,page='Dashboard',filter={q:'',dept:'',category:'',status:''},me=null,notifications=[],unread=0;
+let s,profile,records=[],departments=[],partners=[],days=30,page='Dashboard',filter={q:'',dept:'',category:'',status:''},me=null,notifications=[],unread=0;
 const edit=()=>['staff','super_admin'].includes(profile.role), accounts=()=>['admin','super_admin'].includes(profile.role), superUser=()=>profile.role==='super_admin';
 const LOGO='pu-logo.png';
 const CREST='pu-crest.png';
@@ -271,22 +271,17 @@ function login(){
  };
  wirePasswordToggles(f);
  $('#forgot').onclick=()=>{
-  history.pushState(null,'','?forgot-password');
-  forgotPage($('#loginEmail').value.trim()||savedEmail);
+  sessionStorage.setItem('pu.resetEmail',$('#loginEmail').value.trim()||savedEmail);
+  location.assign('?forgot-password');
  };
 }
-window.addEventListener('popstate',()=>{
- if($('#login')||$('#forgotPage'))start();
-});
-async function requestResetCode(email){
- const response=await fetch('/api/forgot-password',{
-  method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email})
- });
- if(!response.ok)throw Error('Could not send the reset code. Please try again later.');
-}
-function forgotPage(email=''){
- // A recovery session must not become the portal login on refresh or in another tab.
- const {auth}=createClient(cfg.url,cfg.key,{auth:{persistSession:false,autoRefreshToken:false,detectSessionInUrl:false,storageKey:'pu.recovery'}});
+function forgotPage(auth){
+ const email=sessionStorage.getItem('pu.resetEmail')||'';
+ sessionStorage.removeItem('pu.resetEmail');
+ const requestResetCode=async address=>{
+  const {error}=await auth.resetPasswordForEmail(address);
+  if(error)throw error;
+ };
  app.className='';
  app.innerHTML=`<div class="login" id="forgotPage"><section class="hero">
   <div class="hero-brand">${signinLogo(CREST_LIGHT,'on-dark')}</div>
@@ -296,8 +291,10 @@ function forgotPage(email=''){
   <p class="legal"><button type="button" class="linklike" id="backToLogin">Back to sign in</button></p>
  </section></div>`;
  const step=$('#resetStep');
- const back=()=>{history.replaceState(null,'',location.pathname);login()};
- $('#backToLogin').onclick=()=>{auth.signOut({scope:'local'}).catch(()=>{});back()};
+ const back=()=>location.replace(location.pathname);
+ $('#backToLogin').onclick=async()=>{
+  try{await auth.signOut({scope:'local'})}finally{back()}
+ };
  const setStep=html=>{
   step.innerHTML=html;
   attachValidation(step);
@@ -394,7 +391,8 @@ function forgotPage(email=''){
     if(error)throw error;
     await auth.signOut();
     if(!form.isConnected)return;
-    back();notify('Password updated. Sign in with your new password.');
+    sessionStorage.setItem('pu.resetComplete','1');
+    back();
    }catch(err){
     if(!btn.isConnected)return;
     const alertBox=$('#forgotPasswordAlert');alertBox.hidden=false;alertBox.textContent=err.message||'Could not update your password. Request a new reset code and try again.';
@@ -408,8 +406,11 @@ async function signOut(){try{await s.auth.signOut()}catch(e){}records=[];notific
 async function start(){try{
  const {data:{session}}=await s.auth.getSession();
  if(!session){
-  if(new URLSearchParams(location.search).has('forgot-password'))forgotPage();
-  else login();
+  login();
+  if(sessionStorage.getItem('pu.resetComplete')){
+   sessionStorage.removeItem('pu.resetComplete');
+   notify('Password updated. Sign in with your new password.');
+  }
   return;
  }
  me=session.user;profile=check(await s.from('profiles').select('*').eq('id',session.user.id).single());if(!profile.active){await s.auth.signOut();login();throw Error('Account deactivated')}page=profile.role==='admin'?'Accounts':'Dashboard';await render()
@@ -929,4 +930,15 @@ if(page==='Audit log'){const logs=check(await s.from('audit_logs').select('*').o
 if(page==='Settings'){v.innerHTML=`<div class="card"><form id="settings" novalidate><div class="form-group"><label for="days">Expiration warning period (days)</label><input id="days" name="days" type="number" inputmode="numeric" min="1" max="365" value="${days}" required data-required="1" data-rule="digits" data-validate="number"><p class="field-error" hidden></p></div><button class="primary">Save</button></form></div><div class="card"><h2>Departments</h2><p>${departments.map(esc).join(' · ')}</p><form id="dept" novalidate><div class="form-group"><label for="deptName">Add department</label><input id="deptName" name="name" required data-required="1" data-validate="text" data-rule="alnum" placeholder="e.g. College of Engineering"><p class="field-error" hidden></p></div><button>Add</button></form></div>`;attachValidation(v);$('#settings').onsubmit=async e=>{e.preventDefault();if(!checkForm(e.target))return;try{check(await s.from('settings').update({days:Number(new FormData(e.target).get('days'))}).eq('id',1));await render()}catch(e){notify(e.message)}};$('#dept').onsubmit=async e=>{e.preventDefault();if(!checkForm(e.target))return;try{check(await s.from('departments').insert({name:clean(new FormData(e.target).get('name'))}));await render()}catch(e){notify(e.message)}};return}
 if(!['MOAs','Archive','Reports'].includes(page))return;
 v.innerHTML=`<div class="filters"><input id="q" placeholder="Search MOA title or partner" value="${esc(filter.q)}"><select id="dept"><option value="">All departments</option>${options(departments,filter.dept)}</select><select id="category"><option value="">All categories</option>${options(['Local','International'],filter.category)}</select><select id="status"><option value="">All statuses</option>${options(['Active','Inactive'],filter.status)}</select></div><div class="actions">${edit()&&page==='MOAs'?'<button class="primary" id="add">Add MOA</button>':''}${page==='Reports'?'<button id="csv">Export CSV</button><button id="print">Print / Save PDF</button>':''}</div>${page==='Archive'?'<p class="form-hint">Archived records are kept and can be restored.</p>':''}<p id="count"></p><div id="rows"></div>`;const refresh=()=>{const rows=visible();$('#count').textContent=rows.length+' records';$('#rows').innerHTML=table(rows);bindRows()};for(const k of ['q','dept','category','status'])$('#'+k).oninput=e=>{filter[k]=e.target.value;refresh()};refresh();if($('#add'))$('#add').onclick=()=>recordForm();if($('#csv'))$('#csv').onclick=async()=>{try{check(await s.rpc('log_report'));const cell=x=>'"'+String(x??'').replace(/^[=+@\-]/,"'$&").replaceAll('"','""')+'"';const csv=[['MOA title','Partner','Department','Category','Signed','Expires','Status'],...visible().map(r=>[r.title||'',r.name,r.dept,r.category,r.signed,r.expiry||'',r.status])].map(r=>r.map(cell).join(',')).join('\r\n');const url=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));const a=document.createElement('a');a.href=url;a.download='partnership-report.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}catch(e){notify(e.message)}};if($('#print'))$('#print').onclick=async()=>{try{check(await s.rpc('log_report'));window.print()}catch(e){notify(e.message)}}}
-try{cfg=await fetch('/api/config').then(r=>r.json()).catch(()=>({}));if(!cfg.url||!cfg.key)throw Error('Missing Supabase environment variables. See README.');s=createClient(cfg.url,cfg.key);await start()}catch(e){fail(e)}
+try{
+ const cfg=await fetch('/api/config').then(r=>r.json()).catch(()=>({}));
+ if(!cfg.url||!cfg.key)throw Error('Missing Supabase environment variables. See README.');
+ if(new URLSearchParams(location.search).has('forgot-password')){
+  // Keep the verified recovery session in memory, separate from normal sign-in.
+  const {auth}=createClient(cfg.url,cfg.key,{auth:{persistSession:false,autoRefreshToken:false,detectSessionInUrl:false,storageKey:'pu.recovery'}});
+  forgotPage(auth);
+ }else{
+  s=createClient(cfg.url,cfg.key);
+  await start();
+ }
+}catch(e){fail(e)}

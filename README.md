@@ -16,7 +16,7 @@ Vercel + Supabase full-stack starter. Static responsive HTML/CSS/JS, Supabase Au
 Extract this ZIP. Upload the contents (not the outer directory) to a new private repository. Ensure `.gitignore` and `.env.example` are included. Do not upload actual credentials or MOA PDFs. Do not overwrite the scholarship repository.
 
 ## 3. Vercel
-Import this GitHub repository in Vercel. Set framework to Other, root to repository root, no build command, output directory `public`, and install command `npm install`. The included `vercel.json` configures static hosting and a daily notification-email cron. Add `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` (or legacy `SUPABASE_ANON_KEY`), and the server-only `SUPABASE_SECRET_KEY` (or legacy `SUPABASE_SERVICE_ROLE_KEY`) as Vercel environment variables. The server key must belong to the same Supabase project as `SUPABASE_URL` and must never be exposed in browser code. Add `CRON_SECRET`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, and `SMTP_FROM` for password resets and notification emails; use the provider's SMTP credentials and verified sender address. `SMTP_SECURE` is optional (defaults to true only on port 465). These values can be the same as the custom SMTP configuration in Supabase Auth. Deploy. Set Supabase Authentication Site URL to your deployed Vercel URL, then create test accounts and verify both password recovery and a notification email. The client loads the pinned Supabase SDK from esm.sh; internet access is required.
+Import this GitHub repository in Vercel. Set framework to Other, root to repository root, no build command, output directory `public`, and install command `npm install`. The included `vercel.json` configures static hosting and a daily notification-email cron. Add `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` (or legacy `SUPABASE_ANON_KEY`), and the server-only `SUPABASE_SECRET_KEY` (or legacy `SUPABASE_SERVICE_ROLE_KEY`) as Vercel environment variables. The server key must belong to the same Supabase project as `SUPABASE_URL` and must never be exposed in browser code. Add `CRON_SECRET`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, and `SMTP_FROM` for notification emails; use the provider's SMTP credentials and verified sender address. `SMTP_SECURE` is optional (defaults to true only on port 465). These values can be the same as the custom SMTP configuration in Supabase Auth. Deploy. Set Supabase Authentication Site URL to your deployed Vercel URL, then create test accounts and verify both password recovery and a notification email. The client loads the pinned Supabase SDK from esm.sh; internet access is required.
 
 ## 3b. One account per role
 With the server-only credentials in your environment, run:
@@ -88,13 +88,26 @@ only in the browser. Accounts still go through `api/accounts.js`.
 
 ### A. Configure password recovery
 
-Set **Email OTP Length** to **6** in Supabase Authentication → Providers → Email.
-The Forgot password page requests a Supabase recovery OTP through
-`/api/forgot-password`. The server sends only the digits via the Vercel SMTP
-settings below, not the Supabase reset-link template. Supabase verifies the
-code before the page accepts a new password. Allow a minute between requests.
+The recovery page uses Supabase Auth's mail service directly. **Before testing**,
+open the Supabase project used by the portal:
 
-### B. Configure SMTP in Vercel for password resets and notifications
+1. Under Authentication → Email Templates → **Reset password**, replace the
+   entire message body with the following HTML and save it. Do not include
+   `{{ .ConfirmationURL }}`; that produces a link instead of a code.
+
+   ```html
+   <h2>Reset your password</h2>
+   <p>Your Partnership Portal reset code is <strong>{{ .Token }}</strong>.</p>
+   <p>Enter it on the Forgot password page. Do not share it with anyone.</p>
+   <p>If you did not request a reset, ignore this email.</p>
+   ```
+
+2. Under Authentication → Providers → Email, set **Email OTP Length** to **6**.
+3. Keep your existing Supabase SMTP settings. Request a fresh code in the
+   portal and verify it before setting the password. The Vercel SMTP settings
+   below are not used for recovery.
+
+### B. Configure SMTP in Vercel for notifications
 
 1. In Vercel, open the portal project → **Settings → Environment Variables**.
    Add these variables for the Production environment (add Preview too only if
@@ -161,4 +174,4 @@ expiration date stays Active until it is marked Inactive.
 Run `npm run check` for JavaScript syntax. Verify login, account deactivation, access restrictions using direct REST calls, all roles, file upload/download, renewal history, report export, archiving, date boundaries (expiry today remains active), a record with no expiration date (stays Active until marked Inactive), the forgot-password page and code verification form on 360 / 390 / 768 / 820 / 1024 / 1440 px widths, and that no page scrolls horizontally at 360 / 768 / 1024 / 1440 px. The partner dropdown reads `partners`; if that table is missing the form still lists the names already stored on MOA records. Review RLS and serverless account endpoint with your adviser. JavaScript syntax was checked during packaging; database execution, Vercel deployment and browser integration were not tested here. Account management changes name/role/status and resets password; email changes are not implemented. Departments can be added, not renamed/deleted. Account actions and audit writes are separate requests; production requires transactional/reconciliation controls, rate limiting and operational monitoring. Report logging covers CSV and print actions, not merely opening the report page. Storage can retain orphaned uploads if a record save fails. Notifications are generated by database triggers/RPC and emailed by
 `api/cron.js` through the configured SMTP server; without the SMTP environment
 variables the portal bell still works but no notification email is sent. The
-forgot-password page also requires Vercel SMTP to send recovery codes. The project is a functional implementation starter, not a security-certified production system. Back up data and obtain university approval before storing confidential agreements.
+forgot-password page uses Supabase Auth email independently. The project is a functional implementation starter, not a security-certified production system. Back up data and obtain university approval before storing confidential agreements.
