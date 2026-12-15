@@ -171,6 +171,10 @@ are never logged. There is no separate first-login or invite screen in this app.
 The page itself now explains these database errors on screen instead of showing a blank page, so you can always tell what is missing. See `supabase/README.md` for details.
 
 **Upgrading an existing project:** after deploying this version, run
+`supabase/fix-notification-role-labels.sql` once in Supabase → SQL Editor. It
+makes account notifications display the readable role name
+(**Partnership Office Director / Authorized Staff**, not the raw key `staff`)
+and repairs notifications that were already saved with the key. Then run
 `supabase/partner-edit-and-moa-files.sql` once in Supabase → SQL Editor. It adds
 the signed-copy file name, the `rename_partner()` RPC, the partner-edit RLS
 policy/grant, storage replacement policies and the rebuilt `moa_status` view.

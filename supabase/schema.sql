@@ -181,6 +181,21 @@ language sql stable security definer set search_path='' as $$
   select role from public.profiles where id=auth.uid() and active
 $$;
 
+/* Readable role names for notifications (in-app bell and the daily email).
+   Never show the raw role key such as "staff": that key is the Partnership
+   Office Director / Authorized Staff role. Kept in sync with the `roles` map
+   in public/app.js. */
+create or replace function public.role_label(p_role text) returns text
+language sql immutable set search_path='' as $$
+  select case coalesce(p_role,'')
+    when 'dean' then 'Dean / Department Head'
+    when 'staff' then 'Partnership Office Director / Authorized Staff'
+    when 'admin' then 'Admin'
+    when 'super_admin' then 'Super Admin'
+    else coalesce(nullif(btrim(p_role),''),'Unknown role')
+  end
+$$;
+
 /* Rename a partner and all of its MOAs atomically. This keeps department links
    and every other MOA column intact, and checks the role in the database. */
 create or replace function public.rename_partner(p_old_name text,p_new_name text)
@@ -456,7 +471,7 @@ language plpgsql security definer set search_path='' as $$
 begin
   if TG_OP='INSERT' then
     perform public.notify_role(array['admin'],'account_created',
-      'Account created: '||new.name,new.email||' · '||new.role,null,
+      'Account created: '||new.name,new.email||' · '||public.role_label(new.role),null,
       'account_created:'||new.id);
     return new;
   end if;
@@ -468,10 +483,10 @@ begin
     end if;
     if old.role is distinct from new.role then
       perform public.notify_user(new.id,'role_changed','Your role was changed',
-        'Your role is now '||new.role||'.',null,'role_changed_self:'||new.id||':'||
+        'Your role is now '||public.role_label(new.role)||'.',null,'role_changed_self:'||new.id||':'||
         extract(epoch from now())::bigint);
       perform public.notify_role(array[]::text[],'role_changed',
-        'Role changed: '||new.name,new.email||' is now '||new.role||'.',null,
+        'Role changed: '||new.name,new.email||' is now '||public.role_label(new.role)||'.',null,
         'role_changed:'||new.id||':'||extract(epoch from now())::bigint);
     end if;
     return new;
@@ -719,6 +734,9 @@ revoke all on function public.log_login() from public, anon;
 grant execute on function public.my_role() to authenticated;
 grant execute on function public.log_report() to authenticated;
 grant execute on function public.log_login() to authenticated;
+
+revoke all on function public.role_label(text) from public, anon;
+grant execute on function public.role_label(text) to authenticated, service_role;
 
 revoke all on function public.rename_partner(text,text) from public, anon, service_role;
 grant execute on function public.rename_partner(text,text) to authenticated;

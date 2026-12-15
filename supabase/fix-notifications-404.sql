@@ -215,6 +215,48 @@ begin
      and (p_ids is null or id=any(p_ids));
 end $$;
 
+-- Account notifications show the readable role name, never the raw role key
+-- ("staff" = Partnership Office Director / Authorized Staff). Same rules as
+-- the `roles` map in public/app.js.
+create or replace function public.role_label(p_role text) returns text
+language sql immutable set search_path='' as $$
+  select case coalesce(p_role,'')
+    when 'dean' then 'Dean / Department Head'
+    when 'staff' then 'Partnership Office Director / Authorized Staff'
+    when 'admin' then 'Admin'
+    when 'super_admin' then 'Super Admin'
+    else coalesce(nullif(btrim(p_role),''),'Unknown role')
+  end
+$$;
+
+create or replace function public.profile_notify() returns trigger
+language plpgsql security definer set search_path='' as $$
+begin
+  if TG_OP='INSERT' then
+    perform public.notify_role(array['admin'],'account_created',
+      'Account created: '||new.name,new.email||' · '||public.role_label(new.role),null,
+      'account_created:'||new.id);
+    return new;
+  end if;
+  if TG_OP='UPDATE' then
+    if old.active and not new.active then
+      perform public.notify_role(array['admin'],'account_deactivated',
+        'Account deactivated: '||new.name,new.email,null,
+        'account_deactivated:'||new.id||':'||extract(epoch from now())::bigint);
+    end if;
+    if old.role is distinct from new.role then
+      perform public.notify_user(new.id,'role_changed','Your role was changed',
+        'Your role is now '||public.role_label(new.role)||'.',null,'role_changed_self:'||new.id||':'||
+        extract(epoch from now())::bigint);
+      perform public.notify_role(array[]::text[],'role_changed',
+        'Role changed: '||new.name,new.email||' is now '||public.role_label(new.role)||'.',null,
+        'role_changed:'||new.id||':'||extract(epoch from now())::bigint);
+    end if;
+    return new;
+  end if;
+  return new;
+end $$;
+
 -- 3. Row level security -------------------------------------------------------
 alter table public.notifications enable row level security;
 
@@ -296,6 +338,20 @@ revoke all on function public.sync_notifications() from public, anon;
 revoke all on function public.mark_notifications_read(bigint[]) from public, anon;
 grant execute on function public.sync_notifications() to authenticated, service_role;
 grant execute on function public.mark_notifications_read(bigint[]) to authenticated, service_role;
+
+revoke all on function public.role_label(text) from public, anon;
+grant execute on function public.role_label(text) to authenticated, service_role;
+
+-- Attach the account trigger when this repair runs on a project where it was
+-- never created. It is the only place account notifications come from.
+do $$
+begin
+  if to_regclass('public.profiles') is not null then
+    execute 'drop trigger if exists profile_notify on public.profiles';
+    execute 'create trigger profile_notify after insert or update on public.profiles '
+         || 'for each row execute function public.profile_notify()';
+  end if;
+end $$;
 
 -- 6. Reload the PostgREST schema cache ---------------------------------------
 -- Without this the API can keep answering 404 for a while even though the
