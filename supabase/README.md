@@ -169,3 +169,32 @@ code.
   select * from public.profiles limit 1;   -- must not raise 42501
   reset role;
   ```
+
+## Account notification shows the raw role key (`staff`)
+
+Symptom: the bell / Notifications page and the notification email read
+
+```
+Account created: Juan Dela Cruz
+juan@panpacificu.edu.ph · staff
+```
+
+or, after a role change, `Your role is now staff.`
+
+`staff` is the database key of the **Partnership Office Director / Authorized
+Staff** role. The profile trigger `profile_notify()` used to write the raw key
+into the notification text; the portal UI itself already shows the readable
+role names.
+
+Fix: Supabase dashboard → **SQL Editor** → paste the whole contents of
+`fix-notification-role-labels.sql` → **Run**. The file is idempotent. It adds
+`public.role_label(text)` (the same names as the `roles` map in
+`public/app.js`), rebuilds `profile_notify()` to use it for account created /
+deactivated / role changed notifications, rewrites the notifications already
+stored with the raw key, and reloads the PostgREST schema cache. The final
+query prints a verification table where every row must show `ok = true`.
+
+Keeping the labels: if a role name ever changes, update the single `roles` map
+in `public/app.js` **and** the `role_label()` case in the SQL files (and re-run
+`fix-notification-role-labels.sql`). `npm test` (`scripts/test-role-labels.mjs`)
+fails when the two drift apart.
