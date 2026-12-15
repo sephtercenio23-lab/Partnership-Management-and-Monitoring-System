@@ -13,6 +13,14 @@ import nodemailer from 'nodemailer';
    ============================================================================ */
 const SCHOOL_EMAIL=/^[A-Za-z0-9._%+-]+@panpacificu\.edu\.ph$/i;
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const portalUrl=()=>{
+ const configured=process.env.PARTNERSHIP_PORTAL_URL||process.env.VERCEL_PROJECT_PRODUCTION_URL||process.env.VERCEL_URL;
+ if(!configured)return null;
+ try{
+  const url=new URL(/^https?:\/\//i.test(configured)?configured:`https://${configured}`);
+  return url.protocol==='https:'||url.protocol==='http:'?url.origin:null;
+ }catch{return null}
+};
 
 export default async function handler(req,res){
  const secret=process.env.CRON_SECRET;
@@ -51,8 +59,9 @@ export default async function handler(req,res){
    }
    const subject=String(n.title||'Partnership Portal notification').replace(/[\r\n]+/g,' ').slice(0,180);
    const detail=String(n.detail||'');
-   const html=`<div style="font-family:Arial,sans-serif"><h2 style="color:#1b4557">${esc(n.title)}</h2><p>${esc(detail)}</p><p>Sign in to the Partnership Portal to review this notification.</p></div>`;
-   const text=`${n.title}\n\n${detail}\n\nSign in to the Partnership Portal to review this notification.`;
+   const link=portalUrl();
+   const html=`<div style="font-family:Arial,sans-serif"><h2 style="color:#1b4557">${esc(n.title)}</h2><p>${esc(detail)}</p><p>Sign in to the Partnership Portal to review this notification${link?`.<br><a href="${esc(link)}">Open Partnership Portal</a>`:'.'}</p></div>`;
+   const text=`${n.title}\n\n${detail}\n\nSign in to the Partnership Portal to review this notification${link?`:\n${link}`:'.'}`;
    try{
     await transporter.sendMail({from,to:p.email,subject,html,text});
    }catch(e){
