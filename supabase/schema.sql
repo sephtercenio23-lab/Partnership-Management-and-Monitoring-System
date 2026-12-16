@@ -18,6 +18,9 @@ create table if not exists public.profiles(
 );
 
 create table if not exists public.departments(name text primary key);
+-- Deactivated departments keep their MOAs and history, but no new MOA or account
+-- may use them. Re-activating restores them to the forms.
+alter table public.departments add column if not exists active boolean not null default true;
 
 insert into public.departments(name) values
   ('RPSEA'),('ECOAST'),('SBE'),('SOC'),('PBS'),('PUMMA'),
@@ -89,6 +92,9 @@ alter table public.moas add column if not exists inactive_reason text;
 alter table public.moas add column if not exists inactive_date date;
 -- Display name for the private signed-copy object.
 alter table public.moas add column if not exists file_name text;
+-- The API writes MOAs with the service role, which has no auth.uid(). It stores
+-- the signed-in user here so the audit trigger can still name the person.
+alter table public.moas add column if not exists updated_by uuid references auth.users(id) on delete set null;
 update public.moas set file_name=regexp_replace(file_path,'^.*/','')
  where file_name is null and file_path is not null;
 alter table public.moas drop constraint if exists moas_file_name_check;
@@ -137,6 +143,19 @@ create index if not exists moas_dept_idx on public.moas(dept);
 create index if not exists moas_expiry_idx on public.moas(expiry);
 create index if not exists moas_category_idx on public.moas(category);
 create index if not exists moas_name_idx on public.moas(name);
+
+-- Department renames cascade to MOAs and profiles (see rename_department).
+alter table public.moas drop constraint if exists moas_dept_fkey;
+alter table public.moas add constraint moas_dept_fkey
+  foreign key (dept) references public.departments(name) on update cascade;
+do $$
+begin
+  alter table public.profiles drop constraint if exists profiles_dept_fkey;
+  alter table public.profiles add constraint profiles_dept_fkey
+    foreign key (dept) references public.departments(name) on update cascade;
+exception when others then
+  raise notice 'Skipped profiles.dept foreign key: %', sqlerrm;
+end $$;
 
 create table if not exists public.audit_logs(
   id bigint generated always as identity primary key,
@@ -255,6 +274,15 @@ begin
   if new.signed>(now() at time zone 'Asia/Manila')::date then
     raise exception 'Signing date cannot be in the future';
   end if;
+  /* New MOAs, and MOAs moved by a user into another department, must use an
+     active department. Department renames cascade through the foreign key; the
+     old name no longer exists at that point, so they are not blocked here. */
+  if TG_OP='INSERT' or (new.dept is distinct from old.dept and exists(
+        select 1 from public.departments d where d.name=old.dept)) then
+    if not exists(select 1 from public.departments d where d.name=new.dept and d.active) then
+      raise exception 'That department is deactivated or does not exist.';
+    end if;
+  end if;
   -- The expiration date is optional, but it can never precede the signing date.
   if new.expiry is not null and new.expiry<new.signed then
     raise exception 'Expiration date cannot be earlier than the date signed';
@@ -303,31 +331,39 @@ end $$;
 create or replace function public.audit_change() returns trigger
 language plpgsql security definer set search_path='' as $$
 declare
-  act text := TG_OP;
+  act text;
   det text := 'Configuration changed';
+  kind_name text := TG_TABLE_NAME;
+  actor uuid := auth.uid();
+  n jsonb := to_jsonb(new);
+  o jsonb := case when TG_OP='UPDATE' then to_jsonb(old) else '{}'::jsonb end;
 begin
+  act := case when TG_OP='INSERT' then 'Insert' else 'Update' end;
   if TG_TABLE_NAME='moas' then
-    det := to_jsonb(new)->>'id';
+    kind_name := 'moa';
+    /* Server-side writes have no auth.uid(); the API stores the signed-in user in
+       updated_by. The browser's own writes always use auth.uid(). */
+    actor := coalesce(actor, nullif(n->>'updated_by','')::uuid);
+    det := n->>'id';
     if TG_OP='UPDATE' then
-      if coalesce((to_jsonb(old)->>'archived')::boolean,false)
-         and not coalesce((to_jsonb(new)->>'archived')::boolean,false) then
+      if coalesce((o->>'archived')::boolean,false) and not coalesce((n->>'archived')::boolean,false) then
         act := 'Restore';
-      elsif coalesce((to_jsonb(new)->>'archived')::boolean,false)
-         and not coalesce((to_jsonb(old)->>'archived')::boolean,false) then
+      elsif coalesce((n->>'archived')::boolean,false) and not coalesce((o->>'archived')::boolean,false) then
         act := 'Archive';
-      elsif coalesce((to_jsonb(new)->>'marked_inactive')::boolean,false)
-            is distinct from coalesce((to_jsonb(old)->>'marked_inactive')::boolean,false) then
-        act := case when coalesce((to_jsonb(new)->>'marked_inactive')::boolean,false)
-                    then 'Marked inactive' else 'Marked active' end;
-      else
-        act := 'Update';
+      elsif coalesce((n->>'marked_inactive')::boolean,false) is distinct from coalesce((o->>'marked_inactive')::boolean,false) then
+        act := case when coalesce((n->>'marked_inactive')::boolean,false) then 'Marked inactive' else 'Marked active' end;
       end if;
-    else
-      act := 'Insert';
+    end if;
+  elsif TG_TABLE_NAME='departments' then
+    det := n->>'name';
+    if TG_OP='UPDATE' and (o->>'name') is distinct from (n->>'name') then
+      act := 'Rename';
+      det := (o->>'name')||' -> '||(n->>'name');
+    elsif TG_OP='UPDATE' and (o->>'active') is distinct from (n->>'active') then
+      act := case when coalesce((n->>'active')::boolean,false) then 'Reactivated' else 'Deactivated' end;
     end if;
   end if;
-  insert into public.audit_logs(actor,action,kind,detail)
-  values(auth.uid(),act,TG_TABLE_NAME,det);
+  insert into public.audit_logs(actor,action,kind,detail) values(actor,act,kind_name,det);
   return new;
 end $$;
 
@@ -407,6 +443,14 @@ begin
       )
   loop
     if m.expiry<today then
+      /* Director / Authorized Staff hear about an expired MOA only when the partner
+         is now Inactive, i.e. no other MOA of that partner is still Active. */
+      if prof.role='staff' and exists(
+           select 1 from public.moas o
+            where o.name=m.name and o.id<>m.id and not o.archived and not o.marked_inactive
+              and (o.expiry is null or o.expiry>=today)) then
+        continue;
+      end if;
       perform public.notify_user(p_user,'moa_expired','MOA expired: '||m.title,
         'Partner '||m.name||' is now Inactive. Expired on '||m.expiry||'.',
         m.id,'moa_expired:'||m.id||':'||m.expiry);
@@ -507,10 +551,11 @@ begin
     if not new.archived and not new.marked_inactive
        and (new.expiry is null or new.expiry>=(now() at time zone 'Asia/Manila')::date)
        and exists(select 1 from public.moas m
-                  where m.name=new.name and m.id<>new.id
-                    and (m.marked_inactive
-                         or (m.expiry is not null
-                             and m.expiry<(now() at time zone 'Asia/Manila')::date))) then
+                  where m.name=new.name and m.id<>new.id and not m.archived)
+       and not exists(select 1 from public.moas m
+                  where m.name=new.name and m.id<>new.id and not m.archived
+                    and not m.marked_inactive
+                    and (m.expiry is null or m.expiry>=(now() at time zone 'Asia/Manila')::date)) then
       perform public.notify_role(array['staff'],'partner_reactivated',
         'Partner active again: '||new.name,
         'A new MOA ('||new.title||') made the partner Active again.',
@@ -571,6 +616,10 @@ create policy dept_read on public.departments for select to authenticated
 drop policy if exists dept_add on public.departments;
 create policy dept_add on public.departments for insert to authenticated
   with check (public.my_role()='super_admin');
+
+drop policy if exists dept_update on public.departments;
+create policy dept_update on public.departments for update to authenticated
+  using (public.my_role()='super_admin') with check (public.my_role()='super_admin');
 
 drop policy if exists settings_read on public.settings;
 create policy settings_read on public.settings for select to authenticated
@@ -634,7 +683,7 @@ create trigger settings_audit after update on public.settings
   for each row execute function public.audit_change();
 
 drop trigger if exists dept_audit on public.departments;
-create trigger dept_audit after insert on public.departments
+create trigger dept_audit after insert or update on public.departments
   for each row execute function public.audit_change();
 
 -- Notification fan-out for MOA and account events.
@@ -702,7 +751,7 @@ grant select on public.profiles, public.departments, public.settings,
                 public.notifications to authenticated;
 grant select on public.moa_status to authenticated;
 grant insert, update on public.moas to authenticated;
-grant insert on public.departments to authenticated;
+grant insert, update on public.departments to authenticated;
 grant insert, update on public.partners to authenticated;
 grant update on public.settings to authenticated;
 grant usage, select on all sequences in schema public to authenticated;
@@ -719,7 +768,7 @@ grant usage, select on all sequences in schema public to authenticated;
 -- project that ran an older schema and never had them.
 grant usage on schema public to service_role;
 grant select, insert, update, delete on public.profiles to service_role;
-grant select, insert, update, delete on public.audit_logs to service_role;
+grant select, insert on public.audit_logs to service_role;
 grant select, insert, update, delete on public.moas to service_role;
 grant select, insert, update, delete on public.partners to service_role;
 grant select, insert, update, delete on public.departments to service_role;
@@ -741,6 +790,36 @@ grant execute on function public.role_label(text) to authenticated, service_role
 revoke all on function public.rename_partner(text,text) from public, anon, service_role;
 grant execute on function public.rename_partner(text,text) to authenticated;
 
+/* Rename a department. Its MOAs and the deans' profiles follow through the
+   ON UPDATE CASCADE foreign keys. Only the Super Admin may do this. */
+create or replace function public.rename_department(p_old_name text,p_new_name text)
+returns void
+language plpgsql security definer set search_path='' as $fn$
+declare
+  v_old text := btrim(coalesce(p_old_name,''));
+  v_new text := btrim(coalesce(p_new_name,''));
+  v_role text;
+begin
+  select role into v_role from public.profiles where id=auth.uid() and active;
+  if coalesce(v_role,'') <> 'super_admin' then raise exception 'Forbidden'; end if;
+  if v_new='' then raise exception 'Enter the department name.'; end if;
+  if length(v_new)>80 then raise exception 'Department name is too long.'; end if;
+  if v_new !~ '^[A-Za-z0-9][A-Za-z0-9 .,''&()/-]*$' then
+    raise exception 'Department name contains unsupported characters.';
+  end if;
+  if not exists(select 1 from public.departments where name=v_old) then
+    raise exception 'Department not found.';
+  end if;
+  if v_old=v_new then return; end if;
+  if exists(select 1 from public.departments where lower(name)=lower(v_new)) then
+    raise exception 'That department already exists.';
+  end if;
+  update public.departments set name=v_new where name=v_old;
+end $fn$;
+
+revoke all on function public.rename_department(text,text) from public, anon, service_role;
+grant execute on function public.rename_department(text,text) to authenticated;
+
 revoke all on function public.notify_user(uuid,text,text,text,bigint,text) from public, anon, authenticated;
 revoke all on function public.notify_role(text[],text,text,text,bigint,text) from public, anon, authenticated;
 revoke all on function public.sync_expiration_for(uuid) from public, anon, authenticated;
@@ -756,6 +835,21 @@ grant execute on function public.mark_notifications_read(bigint[]) to authentica
 
 revoke all on function public.log_failed_login(text) from public;
 grant execute on function public.log_failed_login(text) to anon, authenticated;
+
+-- Audit records are append-only: no role may update, delete or truncate them,
+-- and the trigger also blocks the service role and any future grant.
+create or replace function public.audit_immutable() returns trigger
+language plpgsql set search_path='' as $$
+begin
+  raise exception 'The audit log is append-only and cannot be changed or deleted.';
+end $$;
+drop trigger if exists audit_logs_immutable on public.audit_logs;
+create trigger audit_logs_immutable before update or delete on public.audit_logs
+  for each row execute function public.audit_immutable();
+drop trigger if exists audit_logs_no_truncate on public.audit_logs;
+create trigger audit_logs_no_truncate before truncate on public.audit_logs
+  for each statement execute function public.audit_immutable();
+revoke update, delete, truncate on public.audit_logs from anon, authenticated, service_role;
 
 -- Tables created later in this schema inherit read access for signed-in users.
 alter default privileges in schema public grant select on tables to authenticated;

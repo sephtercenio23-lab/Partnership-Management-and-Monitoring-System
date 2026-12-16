@@ -177,6 +177,14 @@ begin
       )
   loop
     if m.expiry<today then
+      /* Director / Authorized Staff hear about an expired MOA only when the partner
+         is now Inactive, i.e. no other MOA of that partner is still Active. */
+      if prof.role='staff' and exists(
+           select 1 from public.moas o
+            where o.name=m.name and o.id<>m.id and not o.archived and not o.marked_inactive
+              and (o.expiry is null or o.expiry>=today)) then
+        continue;
+      end if;
       perform public.notify_user(p_user,'moa_expired','MOA expired: '||m.title,
         'Partner '||m.name||' is now Inactive. Expired on '||m.expiry||'.',
         m.id,'moa_expired:'||m.id||':'||m.expiry);

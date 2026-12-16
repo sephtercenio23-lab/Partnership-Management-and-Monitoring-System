@@ -6,7 +6,7 @@ injectSpeedInsights();
 const $=s=>document.querySelector(s), app=$('#app'), modalEl=$('#modal');
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const roles={dean:'Dean / Department Head',staff:'Partnership Office Director / Authorized Staff',admin:'Admin',super_admin:'Super Admin'};
-let s,profile,records=[],departments=[],partners=[],days=30,page='Dashboard',filter={q:'',dept:'',category:'',status:''},me=null,notifications=[],unread=0;
+let s,profile,records=[],deptRows=[],departments=[],partners=[],days=30,page='Dashboard',filter={q:'',dept:'',category:'',status:''},me=null,notifications=[],unread=0;
 const edit=()=>['staff','super_admin'].includes(profile.role), accounts=()=>['admin','super_admin'].includes(profile.role), superUser=()=>profile.role==='super_admin';
 const LOGO='pu-logo.png';
 const CREST='pu-crest.png';
@@ -29,9 +29,8 @@ const PW_RULES=[
 ];
 const PW_MATCH_MSG='Passwords do not match.';
 const MAX_MOA_FILE_SIZE=10*1024*1024;
-const PW_RE=/^(?=.*[A-Z])(?=.*[^A-Za-z0-9]).{8,}$/;
 const emailOk=v=>EMAIL_RE.test(String(v||'').trim());
-const pwOk=v=>PW_RE.test(String(v||''));
+const pwOk=v=>PW_RULES.every(r=>r[1].test(String(v||'')));
 const pwMessage=v=>{const m=PW_RULES.filter(r=>!r[1].test(String(v||''))).map(r=>r[2]);return m.length?`Password needs ${m.join(', ')}.`:''};
 /* Trim, collapse whitespace and drop control characters / angle brackets. */
 const clean=v=>String(v??'').replace(/[\u0000-\u001f\u007f<>]/g,'').trim().replace(/\s+/g,' ');
@@ -63,7 +62,6 @@ const fileNameFromPath=path=>String(path||'').split('/').pop()||'signed-moa.pdf'
 /* ---------- brand lockups ---------- */
 const brand=()=>`<div class="brand"><img class="logo" src="${LOGO}" alt="Panpacific University" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><span class="mark" hidden>PU</span><div>Panpacific University<small>Partnership Portal</small></div></div>`;
 /* Light lockup for dark backgrounds: the full-colour crest stays legible on navy. */
-const lockupLight=()=>`<div class="brand lockup"><span class="badge"><img src="${CREST}" alt="" aria-hidden="true"></span><div>Panpacific University<small>Partnership Portal</small></div></div>`;
 /* Lockup used on white surfaces and in the app shell. */
 const lockup=()=>`<div class="brand lockup"><span class="badge"><img src="${CREST}" alt="" aria-hidden="true"></span><div>Panpacific University<small>Partnership Portal</small></div></div>`;
 /* Sign-in lockup: the logo image only — no white tile, border, shadow or padding. */
@@ -82,7 +80,9 @@ function explain(e){const m=String(e?.message||e||''),c=String(e?.code||'');
  return{t:'Something went wrong',h:esc(m)}};
 function profileFix(){
  const id=me?.id||'<your-user-uuid>', mail=me?.email||'<your-email>';
- const sql=`insert into public.profiles(id,name,email,role) values ('${id}','System Administrator','${mail}','super_admin') on conflict (id) do update set role='super_admin', active=true;`;
+ /* Quotes are doubled so an unusual address cannot break the statement. */
+ const q=v=>String(v).replace(/'/g,"''");
+ const sql=`insert into public.profiles(id,name,email,role) values ('${q(id)}','System Administrator','${q(mail)}','super_admin') on conflict (id) do update set role='super_admin', active=true;`;
  return {sql,h:`Your login <b>${esc(mail)}</b> is valid, but <code>profiles</code> has no row for it, so the portal has no role to sign you in with.<ol style="margin:8px 0 0;padding-left:20px"><li>Open <b>Supabase → SQL Editor</b>.</li><li>Paste this statement — already filled in with your account — and press <b>Run</b>:<code style="display:block;margin-top:6px">${esc(sql)}</code></li><li>Return here and press <b>Reload page</b>.</li></ol><p style="margin-top:10px"><small>Row level security deliberately blocks creating profiles from the browser, so this one-time step must be done in the SQL Editor.</small></p>`}}
 function fail(e){document.body.classList.remove('nav-open','sidebar-collapsed');const x=explain(e);const a=document.getElementById('app');a.className='errpage';a.innerHTML=`<div class="card errcard">${brand()}<h1>${esc(x.t)}</h1><p>${x.h}</p><div class="actions">${x.sql?'<button class="primary" id="copysql">Copy SQL</button>':''}<button class="${x.sql?'':'primary'}" onclick="location.reload()">Reload page</button></div>${e?.code?`<p class="muted"><small>Technical detail: ${esc(String(e.code))} · ${esc(String(e.message||''))}</small></p>`:''}</div>`;$('#toast').style.display='none';const c=$('#copysql');if(c)c.onclick=()=>{navigator.clipboard?.writeText(x.sql).then(()=>notify('SQL copied. Paste it into the Supabase SQL Editor.'),()=>notify('Copy failed — select the SQL text manually.'))}}
 const options=(arr,v)=>arr.map(x=>`<option ${x===v?'selected':''}>${esc(x)}</option>`).join('');
@@ -468,15 +468,17 @@ async function start(){try{
   }
   return;
  }
- me=session.user;profile=check(await s.from('profiles').select('*').eq('id',session.user.id).single());if(!profile.active){await s.auth.signOut();login();throw Error('Account deactivated')}page=profile.role==='admin'?'Accounts':'Dashboard';await render()
+ me=session.user;profile=check(await s.from('profiles').select('*').eq('id',session.user.id).single());if(!profile.active){await s.auth.signOut();login();notify('This account is deactivated. Ask a Super Admin to reactivate it.');return}page=profile.role==='admin'?'Accounts':'Dashboard';await render()
  }catch(e){fail(e)}}
 async function load(){
  if(profile.role==='admin'){
-  departments=check(await s.from('departments').select('*').order('name')).map(x=>x.name);
+  deptRows=check(await s.from('departments').select('*').order('name'));
+  departments=deptRows.filter(x=>x.active).map(x=>x.name);
   return;
  }
- [records,departments]=await Promise.all([s.from('moa_status').select('*').order('id',{ascending:false}).then(check),s.from('departments').select('*').order('name').then(check)]);
- departments=departments.map(x=>x.name);
+ [records,deptRows]=await Promise.all([s.from('moa_status').select('*').order('id',{ascending:false}).then(check),s.from('departments').select('*').order('name').then(check)]);
+ /* Only active departments are offered for new MOAs and accounts. */
+ departments=deptRows.filter(x=>x.active).map(x=>x.name);
  /* Partner dropdown source: the partners table, with the names already stored
     on MOA records as a fallback, sorted A-Z and de-duplicated. */
  const known=new Set();
@@ -818,9 +820,45 @@ function partnerForm(currentName=''){
   }
  },{label:isEdit?'Save changes':'Add partner',success:isEdit?'Partner updated successfully.':'Partner added successfully.'});
 }
+/* Department pickers: active departments only, but a record or account that
+   still points at a deactivated department keeps that value selected, so
+   saving the form cannot silently move it to another department. */
+const deptChoices=current=>{
+ const list=departments.map(d=>({value:d,label:d}));
+ if(current&&!departments.includes(current))list.push({value:current,label:`${current} (deactivated)`});
+ return list;
+};
+const deptOption=(o,current)=>`<option value="${esc(o.value)}" ${o.value===current?'selected':''}>${esc(o.label)}</option>`;
+function deptTable(){
+ return `<div class="table-wrap"><table><thead><tr><th>Department</th><th>Status</th><th>Actions</th></tr></thead><tbody>${deptRows.map(d=>`<tr><td data-label="Department">${esc(d.name)}</td><td data-label="Status"><span class="pill ${d.active?'Active':'Inactive'}">${d.active?'Active':'Deactivated'}</span></td><td data-label="Actions"><button type="button" data-dept-rename="${esc(d.name)}">Rename</button> <button type="button" data-dept-toggle="${esc(d.name)}" data-active="${d.active?'1':'0'}">${d.active?'Deactivate':'Reactivate'}</button></td></tr>`).join('')}</tbody></table></div>`;
+}
+function wireDepartments(){
+ document.querySelectorAll('[data-dept-rename]').forEach(b=>b.onclick=()=>renameDepartment(b.dataset.deptRename));
+ document.querySelectorAll('[data-dept-toggle]').forEach(b=>b.onclick=()=>toggleDepartment(b.dataset.deptToggle,b.dataset.active==='1'));
+}
+function renameDepartment(name){
+ dialog('Rename department',`
+  <p>Every MOA and account that uses <b>${esc(name)}</b> will use the new name.</p>
+  <div class="form-group"><label for="deptNewName">New name</label><input id="deptNewName" name="name" required data-required="1" data-validate="text" data-rule="alnum" maxlength="80" value="${esc(name)}"><p class="field-error" hidden></p></div>
+ `,async f=>{
+  const next=clean(f.get('name'));
+  if(!next||next===name)throw Error('Enter a different department name.');
+  try{check(await s.rpc('rename_department',{p_old_name:name,p_new_name:next}))}
+  catch(e){
+   if(e.code==='PGRST202'||/rename_department/i.test(e.message||''))throw Error('Renaming needs a database update. Run supabase/schema.sql in the Supabase SQL Editor, then try again.');
+   throw e;
+  }
+ },{label:'Rename',success:'Department renamed'});
+}
+async function toggleDepartment(name,isActive){
+ const msg=isActive?`Deactivate ${name}? Its MOAs stay as they are, but no new MOA or account can use it.`:`Reactivate ${name}?`;
+ if(!confirm(msg))return;
+ try{check(await s.from('departments').update({active:!isActive}).eq('name',name));await render();notify(isActive?'Department deactivated':'Department reactivated')}
+ catch(e){notify(e.message)}
+}
 function recordForm(r={}){
  const isNew=!r.id;
- const deptOptions=`<option value="">Select department</option>`+departments.map(d=>`<option ${d===r.dept?'selected':''}>${esc(d)}</option>`).join('');
+ const deptOptions=`<option value="">Select department</option>`+deptChoices(r.dept).map(o=>deptOption(o,r.dept)).join('');
  const catOptions=`<option value="">Select category</option>`+['Local','International'].map(c=>`<option ${c===r.category?'selected':''}>${esc(c)}</option>`).join('');
  dialog(isNew?'Add MOA':'Edit MOA',`
   <div class="form-group">
@@ -1014,7 +1052,7 @@ async function exportExcelReport(){
 async function view(){const v=$('#view');
  if(page==='Dashboard'){
   const live=records.filter(r=>!r.archived);
-  const perDept=departments.map(d=>{
+  const perDept=deptRows.map(x=>x.name).map(d=>{
    const rows=live.filter(r=>r.dept===d);
    return {dept:d,total:rows.length,active:rows.filter(r=>r.status==='Active').length,inactive:rows.filter(r=>r.status==='Inactive').length};
   });
@@ -1099,7 +1137,7 @@ if(page==='Partners'){
     confirmLabel:u.id?'Confirm password <span class="optional">(optional)</span>':'Confirm password',
     newPlaceholder:u.id?'Leave empty to keep the current password':'Set a temporary password',
     confirmPlaceholder:u.id?'Enter the new password again only if resetting':'Enter the temporary password again'
-  })}${u.id?'<p class="form-hint">Fill both password fields only to give the account a new temporary password. Tell the user to change it after signing in.</p>':''}<div class="form-group"><label for="acctRole">Role</label><select id="acctRole" name="role" required data-required="1" data-validate="select">${Object.entries(roles).filter(([k])=>superUser()||k!=='super_admin').map(([k,n])=>`<option value="${k}" ${k===u.role?'selected':''}>${n}</option>`).join('')}</select><p class="field-error" hidden></p></div><div class="form-group"><label for="acctDept">Department <span class="optional">(required for Dean)</span></label><select id="acctDept" name="dept"><option value="">No department</option>${departments.map(d=>`<option ${d===u.dept?'selected':''}>${esc(d)}</option>`).join('')}</select><p class="form-hint">Used for the Dean's department notifications.</p><p class="field-error" hidden></p></div>${u.id?`<div class="form-group"><label for="acctActive">Status</label><select id="acctActive" name="active" data-validate="select"><option value="true" ${u.active?'selected':''}>Active</option><option value="false" ${!u.active?'selected':''}>Deactivated</option></select><p class="field-error" hidden></p></div>`:''}`,async f=>{
+  })}${u.id?'<p class="form-hint">Fill both password fields only to give the account a new temporary password. Tell the user to change it after signing in.</p>':''}<div class="form-group"><label for="acctRole">Role</label><select id="acctRole" name="role" required data-required="1" data-validate="select">${Object.entries(roles).filter(([k])=>superUser()||k!=='super_admin').map(([k,n])=>`<option value="${k}" ${k===u.role?'selected':''}>${n}</option>`).join('')}</select><p class="field-error" hidden></p></div><div class="form-group"><label for="acctDept">Department <span class="optional">(required for Dean)</span></label><select id="acctDept" name="dept"><option value="">No department</option>${deptChoices(u.dept).map(o=>deptOption(o,u.dept)).join('')}</select><p class="form-hint">Used for the Dean's department notifications.</p><p class="field-error" hidden></p></div>${u.id?`<div class="form-group"><label for="acctActive">Status</label><select id="acctActive" name="active" data-validate="select"><option value="true" ${u.active?'selected':''}>Active</option><option value="false" ${!u.active?'selected':''}>Deactivated</option></select><p class="field-error" hidden></p></div>`:''}`,async f=>{
    const payload=Object.fromEntries(f);
    if(String(payload.password||'')!==String(payload.confirmPassword||''))throw Error(PW_MATCH_MSG);
    return api('/api/accounts',{...payload,id:u.id,action:u.id?'edit':'create',active:f.get('active')==='true'});
@@ -1109,7 +1147,7 @@ if(page==='Partners'){
   return;
  }
 if(page==='Audit log'){const logs=check(await s.from('audit_logs').select('*').order('created_at',{ascending:false}).limit(200));v.innerHTML=`<div class="table-wrap"><table><thead><tr><th>Time</th><th>Actor ID</th><th>Action</th><th>Module</th><th>Detail</th></tr></thead><tbody>${logs.map(l=>`<tr><td data-label="Time">${esc(l.created_at)}</td><td data-label="Actor ID">${esc(l.actor)}</td><td data-label="Action">${esc(l.action)}</td><td data-label="Module">${esc(l.kind)}</td><td data-label="Detail">${esc(l.detail)}</td></tr>`).join('')}</tbody></table></div>`;return}
-if(page==='Settings'){v.innerHTML=`<div class="card"><form id="settings" novalidate><div class="form-group"><label for="days">Expiration warning period (days)</label><input id="days" name="days" type="number" inputmode="numeric" min="1" max="365" value="${days}" required data-required="1" data-rule="digits" data-validate="number"><p class="field-error" hidden></p></div><button class="primary">Save</button></form></div><div class="card"><h2>Departments</h2><p>${departments.map(esc).join(' · ')}</p><form id="dept" novalidate><div class="form-group"><label for="deptName">Add department</label><input id="deptName" name="name" required data-required="1" data-validate="text" data-rule="alnum" placeholder="e.g. College of Engineering"><p class="field-error" hidden></p></div><button>Add</button></form></div>`;attachValidation(v);$('#settings').onsubmit=async e=>{e.preventDefault();if(!checkForm(e.target))return;try{check(await s.from('settings').update({days:Number(new FormData(e.target).get('days'))}).eq('id',1));await render()}catch(e){notify(e.message)}};$('#dept').onsubmit=async e=>{e.preventDefault();if(!checkForm(e.target))return;try{check(await s.from('departments').insert({name:clean(new FormData(e.target).get('name'))}));await render()}catch(e){notify(e.message)}};return}
+if(page==='Settings'){v.innerHTML=`<div class="card"><form id="settings" novalidate><div class="form-group"><label for="days">Expiration warning period (days)</label><input id="days" name="days" type="number" inputmode="numeric" min="1" max="365" value="${days}" required data-required="1" data-rule="digits" data-validate="number"><p class="field-error" hidden></p></div><button class="primary">Save</button></form></div><div class="card"><h2>Departments</h2><p class="form-hint">Deactivated departments keep their MOAs and history, but no new MOA or account can use them. Renaming updates every MOA and account that uses the department.</p>${deptTable()}<form id="dept" novalidate><div class="form-group"><label for="deptName">Add department</label><input id="deptName" name="name" required data-required="1" data-validate="text" data-rule="alnum" placeholder="e.g. College of Engineering"><p class="field-error" hidden></p></div><button>Add</button></form></div>`;attachValidation(v);$('#settings').onsubmit=async e=>{e.preventDefault();if(!checkForm(e.target))return;try{check(await s.from('settings').update({days:Number(new FormData(e.target).get('days'))}).eq('id',1));await render()}catch(e){notify(e.message)}};$('#dept').onsubmit=async e=>{e.preventDefault();if(!checkForm(e.target))return;try{check(await s.from('departments').insert({name:clean(new FormData(e.target).get('name'))}));await render()}catch(e){notify(e.code==='23505'?'That department already exists.':e.message)}};wireDepartments();return}
 if(!['MOAs','Archive','Reports'].includes(page))return;
 v.innerHTML=`<div class="filters"><input id="q" placeholder="Search MOA title or partner" value="${esc(filter.q)}"><select id="dept"><option value="">All departments</option>${options(departments,filter.dept)}</select><select id="category"><option value="">All categories</option>${options(['Local','International'],filter.category)}</select><select id="status"><option value="">All statuses</option>${options(['Active','Inactive'],filter.status)}</select></div><div class="actions">${edit()&&page==='MOAs'?'<button class="primary" id="add">Add MOA</button>':''}${page==='Reports'?'<button id="excel">Export Excel</button><button id="print">Print / Save PDF</button>':''}</div>${page==='Archive'?'<p class="form-hint">Archived records are kept and can be restored.</p>':''}<p id="count"></p><div id="rows"></div>`;
 const refresh=()=>{const rows=visible();$('#count').textContent=rows.length+' records';$('#rows').innerHTML=table(rows);bindRows()};

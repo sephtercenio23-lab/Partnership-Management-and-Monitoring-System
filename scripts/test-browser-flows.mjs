@@ -37,15 +37,15 @@ let records=[
   {id:1,title:'Existing MOA',name:'Partner A',dept:'PGS',category:'Local',signed:'2024-12-07',expiry:null,archived:false,marked_inactive:false,status:'Active',expiring:false,file_path:'uuid/agreement.pdf',file_name:'agreement.pdf',history:[]},
   {id:2,title:'No-file MOA',name:'Partner B',dept:'PGS',category:'International',signed:'2024-12-08',expiry:'2027-05-04',archived:false,marked_inactive:false,status:'Active',expiring:false,file_path:null,file_name:null,history:[]}
 ];
-const departmentsData=[{name:'PGS'}];
-const rpcCalls=[],fetchCalls=[];
-function query(data){
+const departmentsData=[{name:'PGS',active:true},{name:'OLD DEPT',active:false}];
+const rpcCalls=[],fetchCalls=[],tableWrites=[];
+function query(data,table){
   const promise=Promise.resolve({data,error:null});
   const q={
     select(){return q},order(){return q},eq(){return q},limit(){return q},
     single(){return Promise.resolve({data:Array.isArray(data)?(data[0]??null):data,error:null})},
     maybeSingle(){return Promise.resolve({data:Array.isArray(data)?(data[0]??null):data,error:null})},
-    update(){return q},
+    update(row){if(table)tableWrites.push({table,row});return q},
     insert(row){
       const p=Promise.resolve({data:row,error:null});
       p.select=()=>q;
@@ -66,7 +66,7 @@ const supabase={
   from(table){
     if(table==='profiles')return query([profile,otherUser]);
     if(table==='moa_status')return query(records);
-    if(table==='departments')return query(departmentsData);
+    if(table==='departments')return query(departmentsData,table);
     if(table==='partners')return query(partnersData);
     if(table==='settings')return query({days:30});
     if(table==='notifications')return query([]);
@@ -180,11 +180,35 @@ document.querySelector('#close').click();
 assert.equal(document.querySelector('#modal').hidden,true);
 assert.equal(document.querySelectorAll('#modal [data-password-field]').length,0);
 
+/* Departments (Settings, Super Admin): list both states, rename through the
+   rename_department RPC, deactivate and reactivate through the active flag. */
+profile.role='super_admin';
+document.querySelector('[data-page="My Account"]').click();await tick(40);
+await go('Settings');
+assert.match(document.body.textContent,/Deactivated/);
+assert.ok(document.querySelector('[data-dept-rename="PGS"]'),'rename button for active department');
+assert.ok(document.querySelector('[data-dept-toggle="OLD DEPT"]'),'reactivate button for deactivated department');
+document.querySelector('[data-dept-rename="PGS"]').click();await tick();
+set('#deptNewName','PGS Renamed');
+await submit('#form');
+const renameDept=rpcCalls.find(c=>c.name==='rename_department');
+assert.deepEqual(renameDept?.args,{p_old_name:'PGS',p_new_name:'PGS Renamed'});
+assert.equal(document.querySelector('#modal').hidden,true);
+document.querySelector('[data-dept-toggle="PGS"]').click();await tick(40);
+const deact=tableWrites.find(w=>w.table==='departments'&&w.row.active===false);
+assert.ok(deact,'deactivate writes active=false');
+/* Department pickers: the record form keeps a deactivated department selected. */
+profile.role='staff';
+document.querySelector('[data-page="MOAs"]').click();await tick(40);
+
 /* Add MOA without a file or expiration date, then edit while keeping the file. */
 await go('MOAs');
 document.querySelector('#add').click();await tick();
 set('#moaTitle','Browser-tested MOA');
 set('#partnerInput','Partner A');
+/* A deactivated department is never offered for a new MOA. */
+assert.equal(document.querySelectorAll('#partnerDept option[value="OLD DEPT"]').length,0,'deactivated department must not be offered');
+assert.ok(document.querySelector('#partnerDept option[value="PGS"]'),'active department offered');
 set('#partnerDept','PGS');set('#partnerCategory','Local');set('#moaSigned','2024-12-07');
 await submit('#form');
 const createBody=lastApiBody('/api/moas');
