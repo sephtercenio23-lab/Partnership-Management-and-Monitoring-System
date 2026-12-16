@@ -1,11 +1,9 @@
-import {serverSupabase} from './supabase.js';
+import {serverSupabase} from '../lib/server-supabase.js';
+import {PW_RE, PW_MSG, bad, bearerToken, parseBody} from '../lib/server-common.js';
 
 /* Server-side enforcement for the Forgot / Reset password screen. The recovery
    session is verified from its bearer token; neither password value is logged,
    returned, or written to the audit log. */
-const PW_RE=/^(?=.*[A-Z])(?=.*[^A-Za-z0-9]).{8,}$/;
-const PW_MSG='Password needs at least 8 characters, 1 uppercase letter and 1 special character.';
-const bad=message=>{const e=Error(message);e.status=400;return e};
 
 export function validatePasswordChange(password,confirmPassword){
   const pw=String(password??''), confirm=String(confirmPassword??'');
@@ -20,7 +18,7 @@ export function createPasswordHandler(deps={}){
   return async function handler(req,res){
     if(req.method!=='POST')return res.status(405).json({error:'Method not allowed'});
     try{
-      const token=req.headers.authorization?.match(/^Bearer (.+)$/)?.[1];
+      const token=bearerToken(req);
       if(!token)return res.status(401).json({error:'Sign in required'});
       const s=makeClient();
       const {data:{user},error}=await s.auth.getUser(token);
@@ -28,7 +26,7 @@ export function createPasswordHandler(deps={}){
       const {data:actor,error:profileError}=await s.from('profiles').select('active').eq('id',user.id).maybeSingle();
       if(profileError)throw profileError;
       if(actor&&actor.active===false)return res.status(403).json({error:'This account is deactivated.'});
-      const b=typeof req.body==='string'?JSON.parse(req.body):(req.body||{});
+      const b=parseBody(req);
       validatePasswordChange(b.password,b.confirmPassword);
       const updated=await s.auth.admin.updateUserById(user.id,{password:String(b.password)});
       if(updated.error)throw updated.error;

@@ -21,8 +21,9 @@ assert.match(css,/\.dashboard-section\{margin-top:36px\}/);
 assert.match(app,/class="dashboard-section"/);
 
 /* MOA bug, files and View modal. */
-assert.match(moas,/export function isDate\(/);
-assert.match(moas,/export function todayPH\(/);
+/* One shared definition: date-utils.js is the only copy; moas.js imports and re-exports it. */
+assert.match(moas,/import \{isDate, ?todayPH\} from .\.\.\/public\/date-utils\.js./);
+assert.match(moas,/export \{isDate, ?todayPH\}/);
 assert.match(moas,/export async function validateAttachment\(/);
 assert.match(app,/import \{isDate,todayPH\} from '\.\/date-utils\.js'/);
 assert.match(app,/payload\.file_path=path/);

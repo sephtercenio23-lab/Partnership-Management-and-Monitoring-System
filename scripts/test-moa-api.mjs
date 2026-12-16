@@ -82,7 +82,11 @@ function mockClient({existing=null,info={contentType:'application/pdf',size:2048
         if(table==='departments')return result({name:'PGS'});
         return result(null);
       },
-      maybeSingle(){return result(table==='departments'?{name:'PGS'}:null)},
+      maybeSingle(){
+        if(table==='profiles')return result(actor);
+        if(table==='moas'&&state.table==='moas')return result(existing);
+        return result(table==='departments'?{name:'PGS'}:null)
+      },
       update(row){state.update=row;calls.updates.push({table,row});return q},
       insert(row){
         state.insert=row;calls.inserts.push({table,row});
