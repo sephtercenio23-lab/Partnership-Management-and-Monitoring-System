@@ -141,7 +141,12 @@ open the Supabase project used by the portal:
    **Deployments → Functions / Logs**. Vercel Cron may also be invoked
    manually from the Cron section. A successful response includes `sent` and
    `skipped` counts. If delivery fails, confirm the sender is verified and
-   review the SMTP error in the function logs.
+   review the SMTP error in the function logs. A `sent: 0` response does not
+   verify SMTP connectivity: it can mean there were no eligible queued alerts.
+   Confirm `sent` is positive and check the recipient inbox (and spam folder).
+   SMTP acceptance is not a guarantee of final delivery. If the job reports
+   that marking an accepted email failed, resolve the database error; a retry
+   may send that notification again.
 
 The Forgot password flow is deliberately generic so its initial response does
 not disclose whether an email is registered. Recovery codes expire according to

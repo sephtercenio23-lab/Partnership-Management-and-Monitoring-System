@@ -198,3 +198,13 @@ Keeping the labels: if a role name ever changes, update the single `roles` map
 in `public/app.js` **and** the `role_label()` case in the SQL files (and re-run
 `fix-notification-role-labels.sql`). `npm test` (`scripts/test-role-labels.mjs`)
 fails when the two drift apart.
+
+## Partner edit reports a missing database function
+
+Run `fix-partner-rename.sql` in the SQL Editor of the **same project used by
+Vercel**. It installs only the transactional rename RPC and its permissions,
+without changing existing data or requiring the storage/view upgrade. Both
+verification columns should be true; reload the app and retry. The full
+`partner-edit-and-moa-files.sql` upgrade is still needed for signed-copy
+previews and direct partner-update support. A deployment alone cannot install
+SQL into an existing Supabase project.

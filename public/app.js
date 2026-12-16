@@ -804,7 +804,7 @@ function partnerForm(currentName=''){
    const result=await s.rpc('rename_partner',{p_old_name:currentName,p_new_name:name});
    if(result.error){
     const m=String(result.error.message||result.error);
-    if(/could not find the function|does not exist|PGRST202|42883/i.test(m))throw Error('The partner edit database function is missing. Run supabase/partner-edit-and-moa-files.sql in Supabase SQL Editor, then retry.');
+    if(result.error.code==='PGRST202'||(/could not find the function/i.test(m)&&/rename_partner/i.test(m)))throw Error('Partner editing needs a database update. Run supabase/fix-partner-rename.sql in the Supabase SQL Editor, then retry.');
     throw result.error;
    }
   }else{

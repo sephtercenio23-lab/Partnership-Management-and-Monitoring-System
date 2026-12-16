@@ -22,7 +22,8 @@ const portalUrl=()=>{
  }catch{return null}
 };
 
-export default async function handler(req,res){
+export function createHandler({getSupabase=serverSupabase,createTransport=nodemailer.createTransport}={}){
+ return async function handler(req,res){
  const secret=process.env.CRON_SECRET;
  if(!secret)return res.status(500).json({error:'CRON_SECRET is not configured'});
  if(req.headers.authorization!==`Bearer ${secret}`)return res.status(401).json({error:'Unauthorized'});
@@ -30,13 +31,13 @@ export default async function handler(req,res){
    return res.status(500).json({error:'Set SUPABASE_URL and SUPABASE_SECRET_KEY (or SUPABASE_SERVICE_ROLE_KEY) in Vercel.'});
  const host=process.env.SMTP_HOST, user=process.env.SMTP_USER, pass=process.env.SMTP_PASS;
  const port=Number(process.env.SMTP_PORT||587);
- if(!host||!user||!pass||!Number.isInteger(port)||port<1)
+ if(!host||!user||!pass||!Number.isInteger(port)||port<1||port>65535)
    return res.status(500).json({error:'SMTP_HOST, SMTP_PORT, SMTP_USER and SMTP_PASS are required'});
  const secure=process.env.SMTP_SECURE?process.env.SMTP_SECURE==='true':port===465;
  const from=process.env.SMTP_FROM||user;
- const transporter=nodemailer.createTransport({host,port,secure,auth:{user,pass}});
- const s=serverSupabase();
+ const transporter=createTransport({host,port,secure,auth:{user,pass}});
  try{
+  const s=getSupabase();
   const sync=await s.rpc('sync_all_expiration_notifications');
   if(sync.error)throw sync.error;
   const {data:rows,error}=await s.from('notifications')
@@ -54,7 +55,8 @@ export default async function handler(req,res){
   for(const n of rows){
    const p=byId.get(n.recipient);
    if(!p?.active||!SCHOOL_EMAIL.test(p.email)){
-    await s.from('notifications').update({emailed_at:new Date().toISOString()}).eq('id',n.id);
+    const {error:markError}=await s.from('notifications').update({emailed_at:new Date().toISOString()}).eq('id',n.id);
+    if(markError)throw markError;
     skipped++;continue;
    }
    const subject=String(n.title||'Partnership Portal notification').replace(/[\r\n]+/g,' ').slice(0,180);
@@ -63,13 +65,19 @@ export default async function handler(req,res){
    const html=`<div style="font-family:Arial,sans-serif"><h2 style="color:#1b4557">${esc(n.title)}</h2><p>${esc(detail)}</p><p>Sign in to the Partnership Portal to review this notification${link?`.<br><a href="${esc(link)}">Open Partnership Portal</a>`:'.'}</p></div>`;
    const text=`${n.title}\n\n${detail}\n\nSign in to the Partnership Portal to review this notification${link?`:\n${link}`:'.'}`;
    try{
-    await transporter.sendMail({from,to:p.email,subject,html,text});
+    const result=await transporter.sendMail({from,to:p.email,subject,html,text});
+    if(!result.accepted?.length)throw Error('SMTP server did not accept the recipient');
    }catch(e){
     return res.status(502).json({error:'SMTP server rejected a message',detail:String(e.message||e).slice(0,500),sent});
    }
-   await s.from('notifications').update({emailed_at:new Date().toISOString()}).eq('id',n.id);
    sent++;
+   const {error:markError}=await s.from('notifications').update({emailed_at:new Date().toISOString()}).eq('id',n.id);
+   if(markError)throw Error('Email accepted but could not mark notification as emailed; it may be sent again: '+markError.message);
   }
   return res.json({ok:true,sent,skipped});
  }catch(e){return res.status(500).json({error:e.message||'Notification job failed'})}
 }
+
+}
+
+export default createHandler();
