@@ -33,6 +33,8 @@ assert.match(app,/iframe id="pdfPreview"/);
 assert.match(app,/Open in new tab/);
 assert.match(app,/>Download</);
 assert.match(app,/createSignedUrl\(r\.file_path,60\*60,\{download:name\}\)/);
+assert.match(app,/options\(\['Active','Inactive','Expiring soon'\],filter\.status\)/);
+assert.match(app,/filter\.status==='Expiring soon'\?r\.expiring:r\.status===filter\.status/);
 
 /* Excel replaces CSV and only filtered rows are passed to the workbook. */
 assert.doesNotMatch(app,/Export CSV|id="csv"|partnership-report\.csv/);
