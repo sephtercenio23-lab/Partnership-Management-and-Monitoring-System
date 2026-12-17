@@ -148,6 +148,10 @@ await r.test('Archived records cannot be edited (403); a Dean cannot restore; re
   assert.equal((await call(moaHandler, {key: 'deanRpsea', body: {action: 'restore', id: arch.body.id}})).statusCode, 403);
   const restored = await call(moaHandler, {key: 'staff', body: {action: 'restore', id: arch.body.id}});
   assert.equal(restored.statusCode, 200, JSON.stringify(restored.body));
+  const restoreNotes = (await db.admin(`select recipient from public.notifications where moa_id=$1 and kind='moa_restored'`, [arch.body.id])).rows;
+  assert.deepEqual(restoreNotes.map(x => x.recipient), [IDS.superAdmin], 'Super Admin notified on restore');
+  const editedNotes = (await db.admin(`select recipient from public.notifications where moa_id=$1 and kind='moa_edited'`, [createdId])).rows;
+  assert.ok(editedNotes.some(x => x.recipient === IDS.superAdmin) && editedNotes.some(x => x.recipient === IDS.deanRpsea), 'Super Admin and dept Dean notified on API edit');
   assert.equal((await call(moaHandler, {key: 'staff', body: {action: 'restore', id: arch.body.id}})).statusCode, 400);
   const restores = (await auditFor(arch.body.id)).filter(x => x.action === 'Restore');
   assert.equal(restores.length, 1, 'one Restore row');
@@ -253,8 +257,13 @@ await r.test('Super Admin edits any account, promotes to Super Admin, and create
 });
 await r.test('Super Admin can reset a Super Admin password', async () => {
   const id = (await db.admin(`select id from public.profiles where email='sam.super@panpacificu.edu.ph'`)).rows[0].id;
+  await db.admin(`delete from public.notifications where kind='password_changed'`);
   const res = await call(accountHandler, {key: 'superAdmin', body: {action: 'password', id, password: 'Super!2026', confirmPassword: 'Super!2026'}});
   assert.equal(res.statusCode, 200);
+  const pwNotes = (await db.admin(`select recipient, title from public.notifications where kind='password_changed'`)).rows;
+  assert.equal(pwNotes.filter(x => x.recipient === id).length, 1, 'target Super Admin gets one notification, not two');
+  assert.equal(pwNotes.filter(x => x.recipient === IDS.superAdmin).length, 1, 'other Super Admin notified once');
+  assert.equal(pwNotes.filter(x => x.recipient === IDS.admin).length, 0, 'Admin not notified of password changes');
 });
 await r.test('Department on a Dean must be active; an unchanged inactive department still allows other edits', async () => {
   const deanId = (await db.admin(`select id from public.profiles where email='jose.rizal@panpacificu.edu.ph'`)).rows[0].id;
@@ -268,6 +277,12 @@ await r.test('Edit email: sign-in address and profile change together; duplicate
   const ok = await call(accountHandler, {key: 'admin', body: {action: 'edit', id, name: 'Maria Santos', email: 'maria.s@panpacificu.edu.ph', role: 'staff', dept: '', active: true}});
   assert.equal(ok.statusCode, 200, JSON.stringify(ok.body));
   assert.equal((await db.admin(`select email from auth.users where id=$1`, [id])).rows[0].email, 'maria.s@panpacificu.edu.ph');
+  const emailNotif = (await db.admin(`select recipient from public.notifications where kind='email_changed' and detail like '%maria.s@panpacificu.edu.ph%'`)).rows;
+  assert.ok(emailNotif.some(x => x.recipient === IDS.admin), 'Admin notified on email change');
+  const badDomain = await call(accountHandler, {key: 'admin', body: {action: 'edit', id, name: 'Maria Santos', email: 'maria@yahoo.com', role: 'staff', dept: '', active: true}});
+  assert.equal(badDomain.statusCode, 400);
+  const rejNotif = (await db.admin(`select recipient from public.notifications where kind='email_rejected' and detail='maria@yahoo.com'`)).rows;
+  assert.ok(rejNotif.some(x => x.recipient === IDS.admin), 'Admin notified on non-school email rejection during edit');
   const dup = await call(accountHandler, {key: 'admin', body: {action: 'edit', id, name: 'Maria Santos', email: 'superadmin@panpacificu.edu.ph', role: 'staff', dept: '', active: true}});
   assert.equal(dup.statusCode, 400);
   assert.match(dup.body.error, /already exists/);
@@ -287,6 +302,9 @@ await r.test('My Account: any signed-in user changes only their own name and pas
   assert.equal((await call(accountHandler, {key: 'deanSbe', body: {action: 'self', id: IDS.deanSbe}})).statusCode, 400);
   const pw = await call(accountHandler, {key: 'deanSbe', body: {action: 'self', id: IDS.deanSbe, password: 'Mine!2026', confirmPassword: 'Mine!2026'}});
   assert.equal(pw.statusCode, 200);
+  const superAdminIds = (await db.admin(`select id from public.profiles where active and role='super_admin'`)).rows.map(x => x.id);
+  const selfPwNotes = (await db.admin(`select recipient from public.notifications where kind='password_changed' and (recipient=$1 or detail like '%dean.sbe%')`, [IDS.deanSbe])).rows;
+  assert.deepEqual(selfPwNotes.map(x => x.recipient).sort(), [...superAdminIds, IDS.deanSbe].sort(), 'self password change notifies user and active Super Admins only (not Admin)');
   const weak = await call(accountHandler, {key: 'deanSbe', body: {action: 'self', id: IDS.deanSbe, password: 'short', confirmPassword: 'short'}});
   assert.equal(weak.statusCode, 400);
   const admin = await call(accountHandler, {key: 'admin', body: {action: 'self', id: IDS.admin, name: 'Admin Renamed'}});
@@ -311,6 +329,10 @@ await r.test('Recovery writes an audit row without storing the password', async 
   const rows = await db.admin(`select detail from public.audit_logs where action='password_recovery'`);
   assert.ok(rows.rows.length >= 1);
   assert.ok(rows.rows.every(x => !/Recover!2026/.test(x.detail)));
+  const superAdminIds = (await db.admin(`select id from public.profiles where active and role='super_admin'`)).rows.map(x => x.id);
+  const pwNotes = (await db.admin(`select recipient, detail from public.notifications where kind='password_changed' and (recipient=$1 or detail like '%dean.rpsea%')`, [IDS.deanRpsea])).rows;
+  assert.deepEqual(pwNotes.map(x => x.recipient).sort(), [...superAdminIds, IDS.deanRpsea].sort(), 'recovery notifies user and active Super Admins only');
+  assert.ok(pwNotes.every(x => !/Recover!2026/.test(x.detail)));
 });
 
 console.log('\n4. Daily cron job (api/cron.js)');
@@ -337,34 +359,56 @@ await r.test('Cron: wrong secret is refused; SMTP missing still creates portal a
   const sbe = await db.admin(`select count(*)::int c from public.notifications where kind='moa_expiring' and detail like '%Cron Partner%'`);
   assert.ok(sbe.rows[0].c >= 1, 'alert created for an eligible account even without SMTP');
 });
-await r.test('Cron: with SMTP configured, each eligible alert is emailed once to the school address', async () => {
+await r.test('Cron: emails ONLY expiring/expired alerts, grouped into one digest per recipient (bell-only alerts stay untouched)', async () => {
   Object.assign(process.env, {SMTP_HOST: 'smtp.example.invalid', SMTP_USER: 'u', SMTP_PASS: 'p', SMTP_PORT: '587'});
+  await ins(moaExpiring('Cron alert MOA 2', 'Cron Partner 2'));
+  await ins({title: 'Cron expired MOA', name: 'Cron Expired Co', dept: 'SBE', category: 'Local', signed: manila(-200), expiry: manila(-2)});
   sentMail.length = 0;
   const handler = createCronHandler({getSupabase: () => svc, createTransport: fakeTransport});
   const first = await cronCall(handler);
   assert.equal(first.statusCode, 200, JSON.stringify(first.body));
   assert.ok(first.body.sent >= 1);
+  assert.ok(first.body.notificationsSent > first.body.sent, 'multiple expiration alerts combined into fewer emails');
+  const recipients = sentMail.map(m => m.to);
+  assert.equal(new Set(recipients).size, recipients.length, 'at most ONE email per recipient per run');
   assert.ok(sentMail.every(m => /@panpacificu\.edu\.ph$/.test(m.to)), 'only school addresses');
+  assert.ok(!recipients.includes('admin@panpacificu.edu.ph'), 'Admin receives no expiration email');
+  for (const m of sentMail) {
+    assert.doesNotMatch(`${m.subject}\n${m.text}`, /Account created|MOA archived|MOA edited|New MOA for|Role changed|Password changed|Non-school email/, 'bell-only alert must never be emailed');
+  }
+  const bellLeft = await db.admin(`select count(*)::int c from public.notifications where kind not in ('moa_expiring','moa_expired') and emailed_at is null`);
+  assert.ok(bellLeft.rows[0].c > 0, 'bell-only rows remain in the bell with emailed_at null');
+  const bellEmailed = await db.admin(`select count(*)::int c from public.notifications where kind not in ('moa_expiring','moa_expired') and emailed_at is not null`);
+  assert.equal(bellEmailed.rows[0].c, 0, 'no bell-only row is ever marked emailed');
   const second = await cronCall(handler);
   assert.equal(second.body.sent, 0, 'nothing is emailed twice');
 });
-await r.test('Cron: a deactivated or non-school recipient is skipped, never emailed', async () => {
-  await db.admin(`insert into public.notifications(recipient,kind,title,detail,dedupe_key) values ($1,'x','Old alert','detail','manual:1')`, [IDS.inactiveStaff]);
+await r.test('Cron: deactivated, non-school, or Admin-role expiration rows are skipped, never emailed', async () => {
+  await db.admin(`insert into public.notifications(recipient,kind,title,detail,dedupe_key) values ($1,'moa_expiring','Old alert','detail','manual:1')`, [IDS.inactiveStaff]);
+  await db.admin(`insert into public.notifications(recipient,kind,title,detail,dedupe_key) values ($1,'moa_expiring','Admin stray alert','detail','manual:3')`, [IDS.admin]);
   await db.admin(`insert into auth.users(id,email) values ('00000000-0000-4000-8000-0000000000bb','personal@gmail.com')`);
   await db.admin(`insert into public.profiles(id,name,email,role) values ('00000000-0000-4000-8000-0000000000bb','Personal','personal@gmail.com','staff')`);
-  await db.admin(`insert into public.notifications(recipient,kind,title,detail,dedupe_key) values ('00000000-0000-4000-8000-0000000000bb','x','Personal alert','detail','manual:2')`);
+  await db.admin(`insert into public.notifications(recipient,kind,title,detail,dedupe_key) values ('00000000-0000-4000-8000-0000000000bb','moa_expired','Personal alert','detail','manual:2')`);
   sentMail.length = 0;
   const handler = createCronHandler({getSupabase: () => svc, createTransport: fakeTransport});
   const res = await cronCall(handler);
   assert.equal(res.statusCode, 200);
-  assert.ok(!sentMail.some(m => m.subject === 'Personal alert' || m.subject === 'Old alert'));
-  assert.ok(res.body.skipped >= 2);
+  assert.ok(!sentMail.some(m => ['personal@gmail.com', 'old.staff@panpacificu.edu.ph', 'admin@panpacificu.edu.ph'].includes(m.to)));
+  assert.ok(res.body.skipped >= 3);
 });
 
 console.log('\n5. Repair scripts must not undo schema fixes');
 /* Each supabase/fix-*.sql script may be run on a project after schema.sql.
    None of them may bring back the fixed behaviour. */
 const {readFile} = await import('node:fs/promises');
+await r.test('schema.sql is idempotent when re-run on an existing database', async () => {
+  const fresh = await createTestDatabase();
+  try {
+    await fresh.db.exec(await readFile(new URL('../supabase/schema.sql', import.meta.url), 'utf8'));
+    const idx = await fresh.db.query(`select 1 from pg_indexes where schemaname='public' and indexname='notifications_email_queue_idx'`);
+    assert.equal(idx.rows.length, 1);
+  } finally { await fresh.close(); }
+});
 const repairScripts = ['fix-notifications-404.sql', 'fix-notification-role-labels.sql', 'fix-partner-rename.sql',
   'partner-edit-and-moa-files.sql', 'fix-client-permissions.sql'];
 for (const file of repairScripts) {
@@ -374,6 +418,12 @@ for (const file of repairScripts) {
       await fresh.db.exec(await readFile(new URL(`../supabase/${file}`, import.meta.url), 'utf8'));
       const def = (await fresh.db.query(`select pg_get_functiondef('public.sync_expiration_for(uuid)'::regprocedure) d`)).rows[0].d;
       assert.match(def, /o\.name=m\.name and o\.id<>m\.id/, 'expired guard');
+      assert.match(def, /remains Active/, 'accurate expired text when another MOA is active');
+      const pdef = (await fresh.db.query(`select pg_get_functiondef('public.profile_notify()'::regprocedure) d`)).rows[0].d;
+      assert.match(pdef, /email_changed/, 'email_changed kept');
+      assert.match(pdef, /array\['admin'\]/, 'role_changed admin routing kept');
+      const rdef = (await fresh.db.query(`select pg_get_functiondef('public.partner_after_rename()'::regprocedure) d`)).rows[0].d;
+      assert.match(rdef, /partner_edited/, 'partner_edited kept');
       const imm = (await fresh.db.query(`select count(*)::int c from pg_trigger where tgname='audit_logs_immutable' and not tgisinternal`)).rows[0].c;
       assert.equal(imm, 1, 'audit_logs immutable');
       const writers = (await fresh.db.query(`select t.tgname from pg_trigger t join pg_proc f on f.oid=t.tgfoid where t.tgrelid='public.moas'::regclass and not t.tgisinternal and f.prosrc ilike '%audit_logs%'`)).rows;

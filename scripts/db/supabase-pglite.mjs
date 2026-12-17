@@ -76,6 +76,7 @@ export function createSupabaseClient(testDb, {role = 'anon', uid = null, authUse
     update(v) { this.op = 'update'; this.payload = v; return this; }
     delete() { this.op = 'delete'; return this; }
     eq(c, v) { this.filters.push([c, v === null ? 'is' : '=', v]); return this; }
+    gt(c, v) { this.filters.push([c, '>', v]); return this; }
     is(c, v) { this.filters.push([c, 'is', v]); return this; }
     in(c, arr) { this.filters.push([c, 'any', arr]); return this; }
     order(c, {ascending = true} = {}) { this.orders.push(`${quote(c)} ${ascending ? 'asc' : 'desc'}`); return this; }
@@ -89,6 +90,7 @@ export function createSupabaseClient(testDb, {role = 'anon', uid = null, authUse
       const where = this.filters.map(([c, op, v]) => {
         if (op === 'is') return `${quote(c)} is ${v === null ? 'null' : v}`;
         if (op === 'any') return `${quote(c)} = any(${p(v)})`;
+        if (op === '>') return `${quote(c)} > ${p(v)}`;
         return `${quote(c)} = ${p(v)}`;
       });
       const whereSql = where.length ? ` where ${where.join(' and ')}` : '';

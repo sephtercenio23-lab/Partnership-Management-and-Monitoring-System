@@ -133,14 +133,22 @@ open the Supabase project used by the portal:
    SMTP values entered in Supabase, but enter them separately in Vercel.
 2. Save the variables and redeploy so the serverless function receives them.
    `vercel.json` runs `/api/cron` daily at 01:00 UTC (09:00 in the
-   Philippines). It creates missing expiration alerts, then sends up to 200
-   unsent notification emails each run. The notification stays in the portal
-   bell as well; `emailed_at` prevents it being sent again.
-3. Verify delivery by creating a test notification (for example, add a test
-   MOA or update a test account), then check the next cron run in Vercel →
+   Philippines). It creates missing expiration alerts, then emails **only**
+   unsent `moa_expiring` and `moa_expired` alerts to eligible accounts (Deans
+   for their own department, and Partnership Office Director / Authorized Staff
+   and Super Admin for all departments). Multiple alerts for the same recipient
+   are combined into **one single daily summary email** instead of sending a
+   separate email per notification. All other notifications (new/edited/archived/
+   restored/manually inactive MOAs, partner edits/status changes, account and
+   security alerts, and settings changes) are **bell-only** and are never
+   emailed. `emailed_at` prevents an expiration alert from being emailed again.
+3. Verify delivery by creating a test expiration alert (for example, add a test
+   MOA whose expiration date falls within the warning period), then check the
+   next cron run in Vercel →
    **Deployments → Functions / Logs**. Vercel Cron may also be invoked
-   manually from the Cron section. A successful response includes `sent` and
-   `skipped` counts. If delivery fails, confirm the sender is verified and
+   manually from the Cron section. A successful response includes `sent`
+   (emails sent), `notificationsSent` (alerts included) and `skipped` counts.
+   If delivery fails, confirm the sender is verified and
    review the SMTP error in the function logs. A `sent: 0` response does not
    verify SMTP connectivity: it can mean there were no eligible queued alerts.
    Confirm `sent` is positive and check the recipient inbox (and spam folder).
@@ -175,8 +183,15 @@ are never logged. There is no separate first-login or invite screen in this app.
 
 The page itself now explains these database errors on screen instead of showing a blank page, so you can always tell what is missing. See `supabase/README.md` for details.
 
-**Upgrading an existing project:** after deploying this version, run
-`supabase/fix-notification-role-labels.sql` once in Supabase → SQL Editor. It
+**Upgrading an existing project:** after deploying this version, re-run
+`supabase/schema.sql` once in Supabase → SQL Editor (it is idempotent and keeps
+all existing records) so the updated notification triggers and indexes
+(`moa_edited`, `partner_edited`, `partner_inactive` / `partner_reactivated` for
+Deans, `moa_restored`, `setting_changed`, `email_changed`, `role_changed` for
+Admins, accurate `moa_expired` wording, and the partial email-queue index) are
+installed. If you also need to rewrite older stored notifications that showed
+the raw role key `staff`, run `supabase/fix-notification-role-labels.sql` once
+afterward. It
 makes account notifications display the readable role name
 (**Partnership Office Director / Authorized Staff**, not the raw key `staff`)
 and repairs notifications that were already saved with the key. Then run

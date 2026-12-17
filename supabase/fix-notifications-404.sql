@@ -124,6 +124,9 @@ create unique index if not exists notifications_recipient_dedupe_idx
   on public.notifications(recipient,dedupe_key);
 create index if not exists notifications_recipient_idx
   on public.notifications(recipient,created_at desc);
+create index if not exists notifications_email_queue_idx
+  on public.notifications(id)
+  where emailed_at is null and kind in ('moa_expiring','moa_expired');
 
 -- 2. Helper functions (exact copies from schema.sql) -------------------------
 -- sync_notifications() depends on sync_expiration_for() -> notify_user(),
@@ -161,6 +164,7 @@ declare
   m record;
   d int;
   today date := (now() at time zone 'Asia/Manila')::date;
+  has_other_active boolean;
 begin
   select * into prof from public.profiles where id=p_user and active;
   if prof.id is null or prof.role not in ('dean','staff','super_admin') then return; end if;
@@ -169,28 +173,31 @@ begin
   for m in
     select * from public.moas x
     where not x.archived
+      and not x.marked_inactive
+      and x.expiry is not null
       and (prof.role in ('staff','super_admin') or (prof.role='dean' and x.dept=prof.dept))
-      and (
-        (x.expiry is not null and x.expiry<today)
-        or (x.expiry is not null and not x.marked_inactive
-            and x.expiry between today and today+d)
-      )
+      and (x.expiry<today or x.expiry between today and today+d)
   loop
     if m.expiry<today then
+      has_other_active := exists(
+        select 1 from public.moas o
+         where o.name=m.name and o.id<>m.id and not o.archived and not o.marked_inactive
+           and (o.expiry is null or o.expiry>=today)
+      );
       /* Director / Authorized Staff hear about an expired MOA only when the partner
          is now Inactive, i.e. no other MOA of that partner is still Active. */
-      if prof.role='staff' and exists(
-           select 1 from public.moas o
-            where o.name=m.name and o.id<>m.id and not o.archived and not o.marked_inactive
-              and (o.expiry is null or o.expiry>=today)) then
+      if prof.role='staff' and has_other_active then
         continue;
       end if;
       perform public.notify_user(p_user,'moa_expired','MOA expired: '||m.title,
-        'Partner '||m.name||' is now Inactive. Expired on '||m.expiry||'.',
+        case when has_other_active
+             then 'Partner '||m.name||' ('||m.dept||') remains Active (another agreement is still active). Expired on '||m.expiry||'.'
+             else 'Partner '||m.name||' ('||m.dept||') is now Inactive. Expired on '||m.expiry||'.'
+        end,
         m.id,'moa_expired:'||m.id||':'||m.expiry);
     else
       perform public.notify_user(p_user,'moa_expiring','MOA expiring soon: '||m.title,
-        'Partner '||m.name||' · expires on '||m.expiry||'.',
+        'Partner '||m.name||' ('||m.dept||') · expires on '||m.expiry||'.',
         m.id,'moa_expiring:'||m.id||':'||m.expiry);
     end if;
   end loop;
@@ -239,26 +246,48 @@ $$;
 
 create or replace function public.profile_notify() returns trigger
 language plpgsql security definer set search_path='' as $$
+declare
+  v_roles text[];
+  v_old_email text;
+  v_new_email text;
 begin
   if TG_OP='INSERT' then
-    perform public.notify_role(array['admin'],'account_created',
-      'Account created: '||new.name,new.email||' · '||public.role_label(new.role),null,
-      'account_created:'||new.id);
+    v_roles := case when new.role='super_admin' then array[]::text[] else array['admin'] end;
+    insert into public.notifications(recipient,kind,title,detail,moa_id,dedupe_key)
+    select p.id,'account_created','Account created: '||new.name,
+           new.email||' · '||public.role_label(new.role),null,'account_created:'||new.id
+    from public.profiles p
+    where p.active and p.id<>new.id
+      and (p.role='super_admin' or p.role=any(v_roles))
+    on conflict (recipient,dedupe_key) do nothing;
     return new;
   end if;
   if TG_OP='UPDATE' then
+    v_roles := case when old.role='super_admin' or new.role='super_admin'
+                    then array[]::text[] else array['admin'] end;
     if old.active and not new.active then
-      perform public.notify_role(array['admin'],'account_deactivated',
-        'Account deactivated: '||new.name,new.email,null,
-        'account_deactivated:'||new.id||':'||extract(epoch from now())::bigint);
+      perform public.notify_role(v_roles,'account_deactivated',
+        'Account deactivated: '||new.name,new.email,null,null);
+    end if;
+    v_old_email := lower(btrim(coalesce(old.email,'')));
+    v_new_email := lower(btrim(coalesce(new.email,'')));
+    if v_old_email is distinct from v_new_email then
+      insert into public.notifications(recipient,kind,title,detail,moa_id,dedupe_key)
+      select p.id,'email_changed','Account email changed: '||new.name,
+             coalesce(old.email,'')||' → '||coalesce(new.email,''),null,null
+      from public.profiles p
+      where p.active and p.id<>new.id
+        and (p.role='super_admin' or p.role=any(v_roles));
     end if;
     if old.role is distinct from new.role then
       perform public.notify_user(new.id,'role_changed','Your role was changed',
-        'Your role is now '||public.role_label(new.role)||'.',null,'role_changed_self:'||new.id||':'||
-        extract(epoch from now())::bigint);
-      perform public.notify_role(array[]::text[],'role_changed',
-        'Role changed: '||new.name,new.email||' is now '||public.role_label(new.role)||'.',null,
-        'role_changed:'||new.id||':'||extract(epoch from now())::bigint);
+        'Your role is now '||public.role_label(new.role)||'.',null,null);
+      insert into public.notifications(recipient,kind,title,detail,moa_id,dedupe_key)
+      select p.id,'role_changed','Role changed: '||new.name,
+             new.email||' is now '||public.role_label(new.role)||'.',null,null
+      from public.profiles p
+      where p.active and p.id<>new.id
+        and (p.role='super_admin' or p.role=any(v_roles));
     end if;
     return new;
   end if;
