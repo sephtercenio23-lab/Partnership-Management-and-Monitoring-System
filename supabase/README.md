@@ -199,6 +199,17 @@ in `public/app.js` **and** the `role_label()` case in the SQL files (and re-run
 `fix-notification-role-labels.sql`). `npm test` (`scripts/test-role-labels.mjs`)
 fails when the two drift apart.
 
+## Upgrading notification rules and email filtering
+
+Re-run the whole `supabase/schema.sql` file in Supabase → SQL Editor (safe to
+run again; keeps all existing rows). It updates `sync_expiration_for()`,
+`profile_notify()`, `moa_notify()`, `rename_partner()`,
+`partner_after_rename()`, `rename_department()`, adds `settings_notify()` and
+`dept_notify()` triggers, and creates the `notifications_email_queue_idx`
+partial index for `moa_expiring` and `moa_expired` alerts. Only those two
+expiration alert types are emailed by `api/cron.js` (grouped into one daily
+summary email per recipient); all other notifications stay bell-only.
+
 ## Partner edit reports a missing database function
 
 Run `fix-partner-rename.sql` in the SQL Editor of the **same project used by

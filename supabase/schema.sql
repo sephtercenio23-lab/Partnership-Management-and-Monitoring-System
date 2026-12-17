@@ -184,6 +184,10 @@ create unique index if not exists notifications_recipient_dedupe_idx
   on public.notifications(recipient,dedupe_key);
 create index if not exists notifications_recipient_idx
   on public.notifications(recipient,created_at desc);
+-- Only expiring/expired agreement alerts are queued for the daily email job.
+create index if not exists notifications_email_queue_idx
+  on public.notifications(id)
+  where emailed_at is null and kind in ('moa_expiring','moa_expired');
 
 -- Failed sign-in attempts feed the Admin/Super Admin security notification.
 create table if not exists public.login_attempts(
@@ -224,6 +228,8 @@ declare
   v_old text := btrim(coalesce(p_old_name,''));
   v_new text := btrim(coalesce(p_new_name,''));
   v_role text;
+  v_prev text := current_setting('pu.skip_moa_edit_notify',true);
+  v_had_partner boolean;
 begin
   select role into v_role
     from public.profiles
@@ -251,13 +257,31 @@ begin
     raise exception 'That partner name already exists.';
   end if;
   if v_old<>v_new then
-    if exists(select 1 from public.partners where name=v_old) then
+    v_had_partner := exists(select 1 from public.partners where name=v_old);
+    if v_had_partner then
       update public.partners set name=v_new where name=v_old;
     else
       insert into public.partners(name) values(v_new)
       on conflict (name) do nothing;
     end if;
+    /* Suppress per-MOA edit notifications for the cascaded partner rename; a
+       single partner_edited notification is emitted instead. */
+    perform set_config('pu.skip_moa_edit_notify','1',true);
     update public.moas set name=v_new where name=v_old;
+    perform set_config('pu.skip_moa_edit_notify',coalesce(v_prev,''),true);
+    if not v_had_partner then
+      insert into public.notifications(recipient,kind,title,detail,moa_id,dedupe_key)
+      select p.id,'partner_edited','Partner edited: '||v_new,
+             'Renamed from '||v_old||' to '||v_new||'.',null,null
+      from public.profiles p
+      where p.active and (
+        p.role='super_admin'
+        or (p.role='dean' and exists(
+          select 1 from public.moas m
+          where m.name=v_new and not m.archived and m.dept=p.dept
+        ))
+      );
+    end if;
   end if;
   insert into public.audit_logs(actor,action,kind,detail)
   values(auth.uid(),'Rename','partner',v_old||' -> '||v_new);
@@ -317,13 +341,30 @@ begin
 end $$;
 
 /* A direct partner rename must not orphan the MOAs that store the old name.
-   The rename_partner() RPC relies on this too. */
+   The rename_partner() RPC relies on this too. Emits one partner_edited alert
+   to Super Admins and the Deans of departments holding that partner's active
+   (non-archived) MOAs, while suppressing redundant per-MOA edit alerts. */
 create or replace function public.partner_after_rename()
 returns trigger
 language plpgsql security definer set search_path='' as $$
+declare
+  v_prev text := current_setting('pu.skip_moa_edit_notify',true);
 begin
   if old.name is distinct from new.name then
+    perform set_config('pu.skip_moa_edit_notify','1',true);
     update public.moas set name=new.name where name=old.name;
+    perform set_config('pu.skip_moa_edit_notify',coalesce(v_prev,''),true);
+    insert into public.notifications(recipient,kind,title,detail,moa_id,dedupe_key)
+    select p.id,'partner_edited','Partner edited: '||new.name,
+           'Renamed from '||old.name||' to '||new.name||'.',null,null
+    from public.profiles p
+    where p.active and (
+      p.role='super_admin'
+      or (p.role='dean' and exists(
+        select 1 from public.moas m
+        where m.name=new.name and not m.archived and m.dept=p.dept
+      ))
+    );
   end if;
   return new;
 end $$;
@@ -417,9 +458,29 @@ begin
   on conflict (recipient,dedupe_key) do nothing;
 end $$;
 
--- Expiration alerts for one account. Called by the signed-in client and by the
--- daily email job. dedupe includes the expiration date so a renewed MOA can
--- alert again.
+create or replace function public.notify_partner_deans(
+  p_partner text, p_dept1 text, p_dept2 text,
+  p_kind text, p_title text, p_detail text,
+  p_moa_id bigint default null, p_dedupe text default null
+) returns void
+language plpgsql security definer set search_path='' as $$
+begin
+  insert into public.notifications(recipient,kind,title,detail,moa_id,dedupe_key)
+  select p.id,p_kind,p_title,p_detail,p_moa_id,p_dedupe
+  from public.profiles p
+  where p.active and p.role='dean' and p.dept is not null and (
+    p.dept=p_dept1 or p.dept=p_dept2
+    or exists(
+      select 1 from public.moas m
+      where m.name=p_partner and not m.archived and m.dept=p.dept
+    )
+  )
+  on conflict (recipient,dedupe_key) do nothing;
+end $$;
+
+-- Expiration alerts for one account (Bell and email). Called by the signed-in
+-- client and by the daily email job. dedupe includes the expiration date so a
+-- renewed MOA can alert again.
 create or replace function public.sync_expiration_for(p_user uuid) returns void
 language plpgsql security definer set search_path='' as $$
 declare
@@ -427,6 +488,7 @@ declare
   m record;
   d int;
   today date := (now() at time zone 'Asia/Manila')::date;
+  has_other_active boolean;
 begin
   select * into prof from public.profiles where id=p_user and active;
   if prof.id is null or prof.role not in ('dean','staff','super_admin') then return; end if;
@@ -435,28 +497,31 @@ begin
   for m in
     select * from public.moas x
     where not x.archived
+      and not x.marked_inactive
+      and x.expiry is not null
       and (prof.role in ('staff','super_admin') or (prof.role='dean' and x.dept=prof.dept))
-      and (
-        (x.expiry is not null and x.expiry<today)
-        or (x.expiry is not null and not x.marked_inactive
-            and x.expiry between today and today+d)
-      )
+      and (x.expiry<today or x.expiry between today and today+d)
   loop
     if m.expiry<today then
+      has_other_active := exists(
+        select 1 from public.moas o
+         where o.name=m.name and o.id<>m.id and not o.archived and not o.marked_inactive
+           and (o.expiry is null or o.expiry>=today)
+      );
       /* Director / Authorized Staff hear about an expired MOA only when the partner
          is now Inactive, i.e. no other MOA of that partner is still Active. */
-      if prof.role='staff' and exists(
-           select 1 from public.moas o
-            where o.name=m.name and o.id<>m.id and not o.archived and not o.marked_inactive
-              and (o.expiry is null or o.expiry>=today)) then
+      if prof.role='staff' and has_other_active then
         continue;
       end if;
       perform public.notify_user(p_user,'moa_expired','MOA expired: '||m.title,
-        'Partner '||m.name||' is now Inactive. Expired on '||m.expiry||'.',
+        case when has_other_active
+             then 'Partner '||m.name||' ('||m.dept||') remains Active (another agreement is still active). Expired on '||m.expiry||'.'
+             else 'Partner '||m.name||' ('||m.dept||') is now Inactive. Expired on '||m.expiry||'.'
+        end,
         m.id,'moa_expired:'||m.id||':'||m.expiry);
     else
       perform public.notify_user(p_user,'moa_expiring','MOA expiring soon: '||m.title,
-        'Partner '||m.name||' · expires on '||m.expiry||'.',
+        'Partner '||m.name||' ('||m.dept||') · expires on '||m.expiry||'.',
         m.id,'moa_expiring:'||m.id||':'||m.expiry);
     end if;
   end loop;
@@ -512,26 +577,49 @@ end $$;
 
 create or replace function public.profile_notify() returns trigger
 language plpgsql security definer set search_path='' as $$
+declare
+  v_roles text[];
+  v_old_email text;
+  v_new_email text;
 begin
   if TG_OP='INSERT' then
-    perform public.notify_role(array['admin'],'account_created',
-      'Account created: '||new.name,new.email||' · '||public.role_label(new.role),null,
-      'account_created:'||new.id);
+    /* Ordinary Admins cannot view or manage Super Admin accounts. */
+    v_roles := case when new.role='super_admin' then array[]::text[] else array['admin'] end;
+    insert into public.notifications(recipient,kind,title,detail,moa_id,dedupe_key)
+    select p.id,'account_created','Account created: '||new.name,
+           new.email||' · '||public.role_label(new.role),null,'account_created:'||new.id
+    from public.profiles p
+    where p.active and p.id<>new.id
+      and (p.role='super_admin' or p.role=any(v_roles))
+    on conflict (recipient,dedupe_key) do nothing;
     return new;
   end if;
   if TG_OP='UPDATE' then
+    v_roles := case when old.role='super_admin' or new.role='super_admin'
+                    then array[]::text[] else array['admin'] end;
     if old.active and not new.active then
-      perform public.notify_role(array['admin'],'account_deactivated',
-        'Account deactivated: '||new.name,new.email,null,
-        'account_deactivated:'||new.id||':'||extract(epoch from now())::bigint);
+      perform public.notify_role(v_roles,'account_deactivated',
+        'Account deactivated: '||new.name,new.email,null,null);
+    end if;
+    v_old_email := lower(btrim(coalesce(old.email,'')));
+    v_new_email := lower(btrim(coalesce(new.email,'')));
+    if v_old_email is distinct from v_new_email then
+      insert into public.notifications(recipient,kind,title,detail,moa_id,dedupe_key)
+      select p.id,'email_changed','Account email changed: '||new.name,
+             coalesce(old.email,'')||' → '||coalesce(new.email,''),null,null
+      from public.profiles p
+      where p.active and p.id<>new.id
+        and (p.role='super_admin' or p.role=any(v_roles));
     end if;
     if old.role is distinct from new.role then
       perform public.notify_user(new.id,'role_changed','Your role was changed',
-        'Your role is now '||public.role_label(new.role)||'.',null,'role_changed_self:'||new.id||':'||
-        extract(epoch from now())::bigint);
-      perform public.notify_role(array[]::text[],'role_changed',
-        'Role changed: '||new.name,new.email||' is now '||public.role_label(new.role)||'.',null,
-        'role_changed:'||new.id||':'||extract(epoch from now())::bigint);
+        'Your role is now '||public.role_label(new.role)||'.',null,null);
+      insert into public.notifications(recipient,kind,title,detail,moa_id,dedupe_key)
+      select p.id,'role_changed','Role changed: '||new.name,
+             new.email||' is now '||public.role_label(new.role)||'.',null,null
+      from public.profiles p
+      where p.active and p.id<>new.id
+        and (p.role='super_admin' or p.role=any(v_roles));
     end if;
     return new;
   end if;
@@ -540,43 +628,186 @@ end $$;
 
 create or replace function public.moa_notify() returns trigger
 language plpgsql security definer set search_path='' as $$
+declare
+  today date := (now() at time zone 'Asia/Manila')::date;
+  new_active boolean;
+  old_active boolean;
+  other_active_new boolean;
+  other_live_new boolean;
+  old_partner_still_active boolean;
+  skip_edit boolean := coalesce(current_setting('pu.skip_moa_edit_notify',true),'')='1';
+  dept_cascaded boolean;
+  changes text[];
 begin
+  new_active := not new.archived and not new.marked_inactive
+                and (new.expiry is null or new.expiry>=today);
+  other_active_new := exists(
+    select 1 from public.moas m
+    where m.name=new.name and m.id<>new.id and not m.archived and not m.marked_inactive
+      and (m.expiry is null or m.expiry>=today)
+  );
+  other_live_new := exists(
+    select 1 from public.moas m
+    where m.name=new.name and m.id<>new.id and not m.archived
+  );
+
   if TG_OP='INSERT' then
-    insert into public.notifications(recipient,kind,title,detail,moa_id,dedupe_key)
-    select p.id,'moa_added','New MOA for '||new.dept,
-           new.title||' — '||new.name,new.id,'moa_added:'||new.id
-    from public.profiles p
-    where p.active and (p.role='super_admin' or (p.role='dean' and p.dept=new.dept))
-    on conflict (recipient,dedupe_key) do nothing;
-    if not new.archived and not new.marked_inactive
-       and (new.expiry is null or new.expiry>=(now() at time zone 'Asia/Manila')::date)
-       and exists(select 1 from public.moas m
-                  where m.name=new.name and m.id<>new.id and not m.archived)
-       and not exists(select 1 from public.moas m
-                  where m.name=new.name and m.id<>new.id and not m.archived
-                    and not m.marked_inactive
-                    and (m.expiry is null or m.expiry>=(now() at time zone 'Asia/Manila')::date)) then
+    if not new.archived then
+      insert into public.notifications(recipient,kind,title,detail,moa_id,dedupe_key)
+      select p.id,'moa_added','New MOA for '||new.dept,
+             new.title||' — '||new.name,new.id,'moa_added:'||new.id
+      from public.profiles p
+      where p.active and (p.role='super_admin' or (p.role='dean' and p.dept=new.dept))
+      on conflict (recipient,dedupe_key) do nothing;
+    end if;
+    if new_active and other_live_new and not other_active_new then
       perform public.notify_role(array['staff'],'partner_reactivated',
+        'Partner active again: '||new.name,
+        'A new MOA ('||new.title||') made the partner Active again.',
+        new.id,'partner_reactivated:'||new.id);
+      perform public.notify_partner_deans(new.name,new.dept,null,'partner_reactivated',
         'Partner active again: '||new.name,
         'A new MOA ('||new.title||') made the partner Active again.',
         new.id,'partner_reactivated:'||new.id);
     end if;
     return new;
   end if;
+
   if TG_OP='UPDATE' then
+    old_active := not old.archived and not old.marked_inactive
+                  and (old.expiry is null or old.expiry>=today);
+
     if new.archived and not old.archived then
       perform public.notify_role(array[]::text[],'moa_archived',
         'MOA archived: '||new.title,new.name||' ('||new.dept||')',
-        new.id,'moa_archived:'||new.id);
+        new.id,null);
+    elsif not new.archived and old.archived then
+      perform public.notify_role(array[]::text[],'moa_restored',
+        'MOA restored: '||new.title,new.name||' ('||new.dept||')',
+        new.id,null);
     end if;
+
     if new.marked_inactive and not old.marked_inactive then
       perform public.notify_role(array[]::text[],'moa_inactive',
         'MOA marked Inactive: '||new.title,
         'Reason: '||coalesce(new.inactive_reason,'—')||
         ' · Date: '||coalesce(new.inactive_date::text,'—'),
-        new.id,'moa_inactive:'||new.id);
+        new.id,null);
+    end if;
+
+    /* Department renames cascade via ON UPDATE CASCADE; at that point old.dept
+       no longer exists, so skip per-MOA edit alerts (dept_notify covers it). */
+    dept_cascaded := old.dept is distinct from new.dept
+      and not exists(select 1 from public.departments d where d.name=old.dept);
+
+    if not skip_edit and not dept_cascaded and not old.archived and not new.archived then
+      changes := array[]::text[];
+      if old.title is distinct from new.title then changes := array_append(changes,'title'); end if;
+      if old.name is distinct from new.name then changes := array_append(changes,'partner'); end if;
+      if old.dept is distinct from new.dept then changes := array_append(changes,'department'); end if;
+      if old.category is distinct from new.category then changes := array_append(changes,'category'); end if;
+      if old.signed is distinct from new.signed then changes := array_append(changes,'date signed'); end if;
+      if old.expiry is distinct from new.expiry then changes := array_append(changes,'expiration date'); end if;
+      if old.file_path is distinct from new.file_path or old.file_name is distinct from new.file_name then
+        changes := array_append(changes,'signed copy');
+      end if;
+      if array_length(changes,1) is not null then
+        insert into public.notifications(recipient,kind,title,detail,moa_id,dedupe_key)
+        select p.id,'moa_edited','MOA edited: '||new.title,
+               new.name||' ('||new.dept||') · updated '||array_to_string(changes,', ')||'.',
+               new.id,null
+        from public.profiles p
+        where p.active and (
+          p.role='super_admin'
+          or (p.role='dean' and p.dept in (new.dept,old.dept))
+        );
+      end if;
+    end if;
+
+    /* Notify affected Deans when a partner switches between Active and Inactive.
+       Skip during a cascaded partner rename (same partner, just renamed). */
+    if not skip_edit then
+      if old.name is not distinct from new.name then
+        if old_active and not new_active and not other_active_new then
+          perform public.notify_partner_deans(new.name,new.dept,old.dept,'partner_inactive',
+            'Partner became Inactive: '||new.name,
+            case
+              when new.marked_inactive and not old.marked_inactive
+                then new.title||' was marked Inactive. No other Active agreement remains.'
+              when new.archived and not old.archived
+                then new.title||' was archived. No other Active agreement remains.'
+              else new.title||' expired on '||new.expiry||'. No other Active agreement remains.'
+            end,
+            new.id,null);
+        elsif not old_active and new_active and not other_active_new then
+          perform public.notify_partner_deans(new.name,new.dept,old.dept,'partner_reactivated',
+            'Partner active again: '||new.name,
+            case
+              when old.marked_inactive and not new.marked_inactive
+                then new.title||' was set back to Active.'
+              when old.archived and not new.archived
+                then new.title||' was restored.'
+              else new.title||' was updated and is now Active.'
+            end,
+            new.id,null);
+        end if;
+      else
+        if old_active then
+          old_partner_still_active := exists(
+            select 1 from public.moas m
+            where m.name=old.name and m.id<>new.id and not m.archived and not m.marked_inactive
+              and (m.expiry is null or m.expiry>=today)
+          );
+          if not old_partner_still_active then
+            perform public.notify_partner_deans(old.name,old.dept,null,'partner_inactive',
+              'Partner became Inactive: '||old.name,
+              new.title||' was reassigned to '||new.name||'. No other Active agreement remains.',
+              new.id,null);
+          end if;
+        end if;
+        if new_active and other_live_new and not other_active_new then
+          perform public.notify_partner_deans(new.name,new.dept,null,'partner_reactivated',
+            'Partner active again: '||new.name,
+            new.title||' was reassigned to '||new.name||' and is Active.',
+            new.id,null);
+        end if;
+      end if;
     end if;
     return new;
+  end if;
+  return new;
+end $$;
+
+create or replace function public.settings_notify() returns trigger
+language plpgsql security definer set search_path='' as $$
+begin
+  if TG_OP='UPDATE' and old.days is distinct from new.days then
+    perform public.notify_role(array[]::text[],'setting_changed',
+      'System setting changed',
+      'Expiration warning period changed from '||old.days||' to '||new.days||' days.',
+      null,null);
+  end if;
+  return new;
+end $$;
+
+create or replace function public.dept_notify() returns trigger
+language plpgsql security definer set search_path='' as $$
+begin
+  if TG_OP='INSERT' then
+    perform public.notify_role(array[]::text[],'setting_changed',
+      'System setting changed: department added',
+      'Added department '||new.name||'.',null,null);
+  elsif TG_OP='UPDATE' then
+    if old.name is distinct from new.name then
+      perform public.notify_role(array[]::text[],'setting_changed',
+        'System setting changed: department renamed',
+        'Renamed department '||old.name||' to '||new.name||'.',null,null);
+    elsif old.active is distinct from new.active then
+      perform public.notify_role(array[]::text[],'setting_changed',
+        'System setting changed: department '||case when new.active then 'reactivated' else 'deactivated' end,
+        new.name||' was '||case when new.active then 'reactivated' else 'deactivated' end||'.',
+        null,null);
+    end if;
   end if;
   return new;
 end $$;
@@ -686,7 +917,7 @@ drop trigger if exists dept_audit on public.departments;
 create trigger dept_audit after insert or update on public.departments
   for each row execute function public.audit_change();
 
--- Notification fan-out for MOA and account events.
+-- Notification fan-out for MOA, account, and settings events.
 drop trigger if exists moa_notify on public.moas;
 create trigger moa_notify after insert or update on public.moas
   for each row execute function public.moa_notify();
@@ -694,6 +925,14 @@ create trigger moa_notify after insert or update on public.moas
 drop trigger if exists profile_notify on public.profiles;
 create trigger profile_notify after insert or update on public.profiles
   for each row execute function public.profile_notify();
+
+drop trigger if exists settings_notify on public.settings;
+create trigger settings_notify after update on public.settings
+  for each row execute function public.settings_notify();
+
+drop trigger if exists dept_notify on public.departments;
+create trigger dept_notify after insert or update on public.departments
+  for each row execute function public.dept_notify();
 
 -- 5. Storage (private bucket for signed MOA PDFs) -----------------------------
 insert into storage.buckets(id,name,public,file_size_limit,allowed_mime_types)
@@ -814,7 +1053,13 @@ begin
   if exists(select 1 from public.departments where lower(name)=lower(v_new)) then
     raise exception 'That department already exists.';
   end if;
-  update public.departments set name=v_new where name=v_old;
+  declare
+    v_prev text := current_setting('pu.skip_moa_edit_notify',true);
+  begin
+    perform set_config('pu.skip_moa_edit_notify','1',true);
+    update public.departments set name=v_new where name=v_old;
+    perform set_config('pu.skip_moa_edit_notify',coalesce(v_prev,''),true);
+  end;
 end $fn$;
 
 revoke all on function public.rename_department(text,text) from public, anon, service_role;
@@ -822,6 +1067,7 @@ grant execute on function public.rename_department(text,text) to authenticated;
 
 revoke all on function public.notify_user(uuid,text,text,text,bigint,text) from public, anon, authenticated;
 revoke all on function public.notify_role(text[],text,text,text,bigint,text) from public, anon, authenticated;
+revoke all on function public.notify_partner_deans(text,text,text,text,text,text,bigint,text) from public, anon, authenticated;
 revoke all on function public.sync_expiration_for(uuid) from public, anon, authenticated;
 revoke all on function public.sync_all_expiration_notifications() from public, anon, authenticated;
 grant execute on function public.sync_all_expiration_notifications() to service_role;
@@ -854,6 +1100,8 @@ revoke update, delete, truncate on public.audit_logs from anon, authenticated, s
 -- Tables created later in this schema inherit read access for signed-in users.
 alter default privileges in schema public grant select on tables to authenticated;
 alter default privileges in schema public grant usage, select on sequences to authenticated;
+
+notify pgrst, 'reload schema';
 
 -- 8. Verification ------------------------------------------------------------
 -- Every row below should show rls = true and can_select = true.

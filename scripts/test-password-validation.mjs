@@ -36,8 +36,9 @@ function mockClient(){
       const q={
         select(){return q},
         eq(){return q},
-        maybeSingle:async()=>result({active:true}),
-        insert:async row=>{calls.audit.push({table,row});return result(null)}
+        maybeSingle:async()=>result({name:'Test User',email:'user@panpacificu.edu.ph',active:true}),
+        insert:async row=>{calls.audit.push({table,row});return result(null)},
+        then:(resolve,reject)=>result(table==='profiles'?[{id:'super-1',role:'super_admin'}]:[]).then(resolve,reject)
       };
       return q;
     }
@@ -73,5 +74,8 @@ assert.equal(out.client.calls.updates.length,1);
 assert.equal(out.client.calls.updates[0].patch.password,good);
 const auditText=JSON.stringify(out.client.calls.audit);
 assert.doesNotMatch(auditText,/Strong!2026/,'passwords must never be written to audit logs');
+const notifRows=out.client.calls.audit.filter(c=>c.table==='notifications').flatMap(c=>c.row);
+assert.ok(notifRows.some(n=>n.recipient==='user-1'&&n.kind==='password_changed'),'user notified of own password recovery');
+assert.ok(notifRows.some(n=>n.recipient==='super-1'&&n.kind==='password_changed'),'super admin notified of password recovery');
 
 console.log('Password confirmation and server-side validation checks passed');

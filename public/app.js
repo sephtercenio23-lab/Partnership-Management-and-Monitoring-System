@@ -582,7 +582,7 @@ async function loadNotifications(){
  try{
   const sync=await s.rpc('sync_notifications');
   if(sync.error)throw sync.error;
-  const res=await s.from('notifications').select('*').order('created_at',{ascending:false}).limit(50);
+  const res=await s.from('notifications').select('*').order('created_at',{ascending:false}).order('id',{ascending:false}).limit(50);
   if(res.error)throw res.error;
   notifications=res.data||[];
   unread=notifications.filter(n=>!n.read_at).length;

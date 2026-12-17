@@ -1,5 +1,8 @@
 import {serverSupabase} from '../lib/server-supabase.js';
-import {bad, clean, bearerToken, parseBody, sendError, PW_RE, PW_MSG} from '../lib/server-common.js';
+import {
+  bad, clean, bearerToken, parseBody, sendError, PW_RE, PW_MSG,
+  notifyUsers, adminRecipients, notifyPasswordChanged
+} from '../lib/server-common.js';
 
 /* ============================================================================
    Server-side account + content validation.
@@ -32,21 +35,6 @@ export function validatePasswordConfirmation(password,confirmPassword,{required=
   if(!pwOk(pw))throw bad(PW_MSG);
   if(!confirm)throw bad('Confirm the new password.');
   if(pw!==confirm)throw bad('Passwords do not match.');
-}
-
-/* Notifications are best-effort: the account action itself must not fail if a
-   notification cannot be written. The database triggers cover account creation,
-   deactivation and role changes. */
-async function notifyUsers(s,ids,row){
-  try{
-    const unique=[...new Set((ids||[]).filter(Boolean))];
-    if(!unique.length)return;
-    await s.from('notifications').insert(unique.map(id=>({recipient:id,...row})));
-  }catch(ignore){}
-}
-async function adminRecipients(s,includeAdmins=true){
-  const {data}=await s.from('profiles').select('id,role').eq('active',true);
-  return (data||[]).filter(p=>p.role==='super_admin'||(includeAdmins&&p.role==='admin')).map(p=>p.id);
 }
 
 /* Supabase reports a duplicate sign-in address with its own wording. Translate
@@ -114,6 +102,15 @@ export function createAccountsHandler(deps={}){
         const changes=[name?'name':null,password?'password':null].filter(Boolean).join(' and ');
         const audit=await s.from('audit_logs').insert({actor:actor.id,kind:'account',action:'self',detail:`${actor.id} (${changes})`});
         if(audit.error)throw audit.error;
+        if(password){
+          await notifyPasswordChanged(s,{
+            userId:actor.id,
+            name:name||actor.name,
+            email:actor.email,
+            selfDetail:'You changed your password from My Account.',
+            adminDetail:`${actor.email||''} · changed their own password.`
+          });
+        }
         return res.json({ok:true});
       }
 
@@ -121,13 +118,13 @@ export function createAccountsHandler(deps={}){
       /* The Admin can never create, edit, deactivate or assign a Super Admin. */
       const allowed=actor.role==='super_admin'?['dean','staff','admin','super_admin']:['dean','staff','admin'];
 
-      let id=b.id, target=null, passwordChanged=false;
+      let id=b.id, target=null, passwordChanged=false, nextName='', nextEmail='';
 
       if(b.action==='create'){
         if(b.email&&!emailOk(b.email)){
-          await notifyUsers(s,await adminRecipients(s),{
+          await notifyUsers(s,await adminRecipients(s,String(b.role||'')!=='super_admin'),{
             kind:'email_rejected',title:'Non-school email rejected',
-            detail:String(b.email).trim().toLowerCase()
+            detail:clean(b.email).toLowerCase()
           });
         }
         const v=validateNewAccount(b);
@@ -153,7 +150,13 @@ export function createAccountsHandler(deps={}){
           if(!name)throw bad('Enter the full name.');
           if(!nameOk(name))throw bad(NAME_MSG);
           if(!email)throw bad('Enter the university email.');
-          if(!emailOk(email))throw bad(EMAIL_MSG);
+          if(!emailOk(email)){
+            await notifyUsers(s,await adminRecipients(s,target.role!=='super_admin'),{
+              kind:'email_rejected',title:'Non-school email rejected',
+              detail:clean(email).toLowerCase()
+            });
+            throw bad(EMAIL_MSG);
+          }
           /* An empty pair in the edit dialog means "keep the current one". */
           validatePasswordConfirmation(password,confirmPassword);
           if(!ROLES.includes(role)||!allowed.includes(role))throw bad('Choose a valid role.');
@@ -179,6 +182,8 @@ export function createAccountsHandler(deps={}){
             throw r.error;
           }
           if(password)passwordChanged=true;
+          nextName=name;
+          nextEmail=email;
         }
         else if(b.action==='password'){
           if(target.role==='super_admin'&&actor.role!=='super_admin')return res.status(403).json({error:'Only the Super Admin can reset a Super Admin password.'});
@@ -190,11 +195,13 @@ export function createAccountsHandler(deps={}){
       const audit=await s.from('audit_logs').insert({actor:actor.id,kind:'account',action:b.action,detail:String(id)});
       if(audit.error)throw audit.error;
       if(b.action==='password'||passwordChanged){
-        await notifyUsers(s,[id],{kind:'password_changed',title:'Your password was changed',
-          detail:'An administrator reset your password.'});
-        await notifyUsers(s,await adminRecipients(s,false),{
-          kind:'password_changed',title:'Password changed: '+(target?.name||'account'),
-          detail:target?.email||''
+        const targetEmail=b.action==='edit'?nextEmail:target?.email;
+        await notifyPasswordChanged(s,{
+          userId:id,
+          name:b.action==='edit'?nextName:target?.name,
+          email:targetEmail,
+          selfDetail:'An administrator changed your password.',
+          adminDetail:targetEmail||''
         });
       }
       return res.json({ok:true});

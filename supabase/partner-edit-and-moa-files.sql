@@ -41,6 +41,8 @@ declare
   v_old text := btrim(coalesce(p_old_name,''));
   v_new text := btrim(coalesce(p_new_name,''));
   v_role text;
+  v_prev text := current_setting('pu.skip_moa_edit_notify',true);
+  v_had_partner boolean;
 begin
   select role into v_role
     from public.profiles
@@ -72,13 +74,29 @@ begin
   if v_old<>v_new then
     -- Update the directory first. The moas name-update trigger only inserts
     -- new.name into partners, so this order cannot create a duplicate row.
-    if exists(select 1 from public.partners where name=v_old) then
+    v_had_partner := exists(select 1 from public.partners where name=v_old);
+    if v_had_partner then
       update public.partners set name=v_new where name=v_old;
     else
       insert into public.partners(name) values(v_new)
       on conflict (name) do nothing;
     end if;
+    perform set_config('pu.skip_moa_edit_notify','1',true);
     update public.moas set name=v_new where name=v_old;
+    perform set_config('pu.skip_moa_edit_notify',coalesce(v_prev,''),true);
+    if not v_had_partner and to_regclass('public.notifications') is not null then
+      insert into public.notifications(recipient,kind,title,detail,moa_id,dedupe_key)
+      select p.id,'partner_edited','Partner edited: '||v_new,
+             'Renamed from '||v_old||' to '||v_new||'.',null,null
+      from public.profiles p
+      where p.active and (
+        p.role='super_admin'
+        or (p.role='dean' and exists(
+          select 1 from public.moas m
+          where m.name=v_new and not m.archived and m.dept=p.dept
+        ))
+      );
+    end if;
   end if;
   insert into public.audit_logs(actor,action,kind,detail)
   values(auth.uid(),'Rename','partner',v_old||' -> '||v_new);
@@ -90,9 +108,26 @@ end $fn$;
 create or replace function public.partner_after_rename()
 returns trigger
 language plpgsql security definer set search_path='' as $$
+declare
+  v_prev text := current_setting('pu.skip_moa_edit_notify',true);
 begin
   if old.name is distinct from new.name then
+    perform set_config('pu.skip_moa_edit_notify','1',true);
     update public.moas set name=new.name where name=old.name;
+    perform set_config('pu.skip_moa_edit_notify',coalesce(v_prev,''),true);
+    if to_regclass('public.notifications') is not null then
+      insert into public.notifications(recipient,kind,title,detail,moa_id,dedupe_key)
+      select p.id,'partner_edited','Partner edited: '||new.name,
+             'Renamed from '||old.name||' to '||new.name||'.',null,null
+      from public.profiles p
+      where p.active and (
+        p.role='super_admin'
+        or (p.role='dean' and exists(
+          select 1 from public.moas m
+          where m.name=new.name and not m.archived and m.dept=p.dept
+        ))
+      );
+    end if;
   end if;
   return new;
 end $$;

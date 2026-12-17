@@ -318,6 +318,149 @@ await r.test('Users can only see and mark their own notifications', async () => 
   const mine = await dn.from('notifications').select('recipient');
   assert.ok(mine.data.every(x => x.recipient === IDS.deanRpsea));
 });
+await r.test('Expired MOA wording distinguishes partner still Active vs Inactive, and excludes manually inactive MOAs', async () => {
+  // Mixed Partner still has an Active MOA -> Dean/Super Admin notified with "remains Active", Staff skipped.
+  const mixedExp = (await svc.from('moas').select('id').eq('title', 'Still active partner old').single()).data.id;
+  await dn.rpc('sync_notifications');
+  await sa.rpc('sync_notifications');
+  const dnRow = (await db.admin(`select detail from public.notifications where recipient=$1 and moa_id=$2 and kind='moa_expired'`, [IDS.deanRpsea, mixedExp])).rows[0];
+  assert.ok(dnRow, 'Dean of expired MOA department notified');
+  assert.match(dnRow.detail, /remains Active/i, 'must not claim partner is Inactive when another MOA is Active');
+  const saRow = (await db.admin(`select detail from public.notifications where recipient=$1 and moa_id=$2 and kind='moa_expired'`, [IDS.superAdmin, mixedExp])).rows[0];
+  assert.match(saRow.detail, /remains Active/i);
+  // Manually marked-inactive MOA whose expiry is in the past must not emit moa_expired.
+  const manId = await ins(moa({title: 'Manually off old', name: 'Manual Off Co', dept: 'RPSEA', signed: manila(-200), expiry: manila(-10), marked_inactive: true, inactive_reason: 'Stopped', inactive_date: manila(-30)}));
+  await dn.rpc('sync_notifications');
+  await st.rpc('sync_notifications');
+  const manRows = await db.admin(`select 1 from public.notifications where moa_id=$1 and kind='moa_expired'`, [manId]);
+  assert.equal(manRows.rows.length, 0, 'manually inactive MOA excluded from moa_expired');
+  // Sole expired MOA -> says "is now Inactive" for Dean, Staff, Super Admin (not other-dept Dean).
+  const soleId = await ins(moa({title: 'Sole expired', name: 'Sole Expired Co', dept: 'RPSEA', signed: manila(-200), expiry: manila(-3)}));
+  await svc.rpc('sync_all_expiration_notifications');
+  const soleRows = (await db.admin(`select recipient, detail from public.notifications where moa_id=$1 and kind='moa_expired'`, [soleId])).rows;
+  const recipients = soleRows.map(x => x.recipient);
+  assert.ok(recipients.includes(IDS.deanRpsea) && recipients.includes(IDS.staff) && recipients.includes(IDS.superAdmin));
+  assert.ok(!recipients.includes(IDS.deanSbe) && !recipients.includes(IDS.admin));
+  assert.ok(soleRows.every(x => /is now Inactive/i.test(x.detail)));
+});
+await r.test('MOA edit notifies own-department Dean (plus old dept if moved) and Super Admin only', async () => {
+  const id = await ins(moa({title: 'Edit target', name: 'Edit Target Co', dept: 'RPSEA', expiry: manila(200)}));
+  // No-op update must not notify.
+  await svc.from('moas').update({title: 'Edit target'}).eq('id', id);
+  assert.equal((await db.admin(`select 1 from public.notifications where moa_id=$1 and kind='moa_edited'`, [id])).rows.length, 0);
+  // Title edit -> RPSEA Dean + Super Admin only.
+  await svc.from('moas').update({title: 'Edit target v2'}).eq('id', id);
+  let rows = (await db.admin(`select recipient, detail from public.notifications where moa_id=$1 and kind='moa_edited'`, [id])).rows;
+  assert.deepEqual(rows.map(x => x.recipient).sort(), [IDS.superAdmin, IDS.deanRpsea].sort());
+  assert.match(rows[0].detail, /title/);
+  // Moving dept RPSEA -> SBE notifies both Deans and Super Admin.
+  await svc.from('moas').update({dept: 'SBE'}).eq('id', id);
+  rows = (await db.admin(`select recipient from public.notifications where moa_id=$1 and kind='moa_edited' and detail like '%department%'`, [id])).rows;
+  assert.deepEqual(rows.map(x => x.recipient).sort(), [IDS.superAdmin, IDS.deanRpsea, IDS.deanSbe].sort());
+});
+await r.test('Partner rename emits one partner_edited alert to affected Deans and Super Admin, without moa_edited spam', async () => {
+  const id1 = await ins(moa({title: 'Ren1', name: 'Rename Alert Co', dept: 'RPSEA', expiry: manila(200)}));
+  const id2 = await ins(moa({title: 'Ren2', name: 'Rename Alert Co', dept: 'RPSEA', expiry: manila(250)}));
+  const res = await st.rpc('rename_partner', {p_old_name: 'Rename Alert Co', p_new_name: 'Renamed Alert Co'});
+  assert.equal(res.error, null, res.error?.message);
+  const pRows = (await db.admin(`select recipient from public.notifications where kind='partner_edited' and title='Partner edited: Renamed Alert Co'`)).rows;
+  assert.deepEqual(pRows.map(x => x.recipient).sort(), [IDS.superAdmin, IDS.deanRpsea].sort());
+  const mRows = await db.admin(`select 1 from public.notifications where kind='moa_edited' and moa_id in ($1,$2)`, [id1, id2]);
+  assert.equal(mRows.rows.length, 0, 'cascaded partner rename must not spam moa_edited');
+});
+await r.test('Dean gets partner_inactive and partner_reactivated across transitions; Staff only on new MOA', async () => {
+  const id = await ins(moa({title: 'Flip 1', name: 'Flip Partner', dept: 'RPSEA', expiry: manila(200)}));
+  // Mark inactive -> Super Admin gets moa_inactive (with reason), RPSEA Dean gets partner_inactive, Staff/SBE get none.
+  await svc.from('moas').update({marked_inactive: true, inactive_reason: 'Mutual end', inactive_date: manila()}).eq('id', id);
+  const inactDean = (await db.admin(`select recipient from public.notifications where moa_id=$1 and kind='partner_inactive'`, [id])).rows;
+  assert.deepEqual(inactDean.map(x => x.recipient), [IDS.deanRpsea]);
+  const inactSa = (await db.admin(`select recipient, detail from public.notifications where moa_id=$1 and kind='moa_inactive'`, [id])).rows;
+  assert.deepEqual(inactSa.map(x => x.recipient), [IDS.superAdmin]);
+  assert.match(inactSa[0].detail, /Mutual end/);
+  // Set active -> RPSEA Dean gets partner_reactivated, Staff does NOT (not a new agreement).
+  await svc.from('moas').update({marked_inactive: false}).eq('id', id);
+  let reactRows = (await db.admin(`select recipient from public.notifications where moa_id=$1 and kind='partner_reactivated'`, [id])).rows;
+  assert.deepEqual(reactRows.map(x => x.recipient), [IDS.deanRpsea]);
+  // Mark inactive a second time -> NOT silently dropped by dedupe_key.
+  await svc.from('moas').update({marked_inactive: true, inactive_reason: 'Paused again', inactive_date: manila()}).eq('id', id);
+  assert.equal((await db.admin(`select 1 from public.notifications where moa_id=$1 and kind='moa_inactive'`, [id])).rows.length, 2);
+  // Adding a new Active MOA while partner is Inactive notifies Staff (and Super Admin) AND RPSEA Dean once each.
+  const id2 = await ins(moa({title: 'Flip 2', name: 'Flip Partner', dept: 'RPSEA', signed: manila(-1), expiry: manila(300)}));
+  reactRows = (await db.admin(`select recipient from public.notifications where moa_id=$1 and kind='partner_reactivated'`, [id2])).rows;
+  assert.deepEqual(reactRows.map(x => x.recipient).sort(), [IDS.superAdmin, IDS.staff, IDS.deanRpsea].sort());
+});
+await r.test('Archive, restore, and re-archive notify Super Admin; Deans see partner status flip when sole Active MOA', async () => {
+  const id = await ins(moa({title: 'Arch 1', name: 'Arch Flip Co', dept: 'SBE', expiry: manila(200)}));
+  await svc.from('moas').update({archived: true}).eq('id', id);
+  await svc.from('moas').update({archived: false}).eq('id', id);
+  await svc.from('moas').update({archived: true}).eq('id', id);
+  const archived = (await db.admin(`select recipient from public.notifications where moa_id=$1 and kind='moa_archived'`, [id])).rows;
+  assert.equal(archived.length, 2, 'second archive after restore must not be dropped');
+  assert.ok(archived.every(x => x.recipient === IDS.superAdmin));
+  const restored = (await db.admin(`select recipient from public.notifications where moa_id=$1 and kind='moa_restored'`, [id])).rows;
+  assert.deepEqual(restored.map(x => x.recipient), [IDS.superAdmin]);
+  const deanInact = (await db.admin(`select recipient from public.notifications where moa_id=$1 and kind='partner_inactive'`, [id])).rows;
+  assert.equal(deanInact.filter(x => x.recipient === IDS.deanSbe).length, 2);
+  assert.ok(!deanInact.some(x => x.recipient === IDS.deanRpsea));
+  const deanReact = (await db.admin(`select recipient from public.notifications where moa_id=$1 and kind='partner_reactivated'`, [id])).rows;
+  assert.deepEqual(deanReact.map(x => x.recipient), [IDS.deanSbe]);
+});
+await r.test('Editing expiry date past/future and reassigning partner update Dean partner status accurately', async () => {
+  const id = await ins(moa({title: 'ExpEdit', name: 'ExpEdit Co', dept: 'RPSEA', signed: manila(-30), expiry: manila(200)}));
+  await svc.from('moas').update({expiry: manila(-2)}).eq('id', id);
+  assert.deepEqual(
+    (await db.admin(`select recipient from public.notifications where moa_id=$1 and kind='partner_inactive'`, [id])).rows.map(x => x.recipient),
+    [IDS.deanRpsea]
+  );
+  await svc.from('moas').update({expiry: manila(300)}).eq('id', id);
+  assert.deepEqual(
+    (await db.admin(`select recipient from public.notifications where moa_id=$1 and kind='partner_reactivated'`, [id])).rows.map(x => x.recipient),
+    [IDS.deanRpsea]
+  );
+  // Staff should NOT get partner_reactivated from an expiry edit (only from a new agreement).
+  assert.equal((await db.admin(`select 1 from public.notifications where moa_id=$1 and kind='partner_reactivated' and recipient=$2`, [id, IDS.staff])).rows.length, 0);
+  // Reassigning sole Active MOA from ExpEdit Co to an Inactive partner (ReassignB Co) notifies RPSEA Dean for both.
+  await ins(moa({title: 'OldB', name: 'ReassignB Co', dept: 'RPSEA', signed: manila(-200), expiry: manila(-50)}));
+  await svc.from('moas').update({name: 'ReassignB Co'}).eq('id', id);
+  assert.equal((await db.admin(`select 1 from public.notifications where moa_id=$1 and kind='partner_inactive' and title='Partner became Inactive: ExpEdit Co' and detail like '%reassigned%' and recipient=$2`, [id, IDS.deanRpsea])).rows.length, 1);
+  assert.equal((await db.admin(`select 1 from public.notifications where moa_id=$1 and kind='partner_reactivated' and title='Partner active again: ReassignB Co' and recipient=$2`, [id, IDS.deanRpsea])).rows.length, 1);
+});
+await r.test('System settings and department changes notify Super Admin only, and department rename avoids moa_edited spam', async () => {
+  await db.admin(`delete from public.notifications where kind='setting_changed'`);
+  await sa.from('settings').update({days: 45}).eq('id', 1);
+  await sa.from('settings').update({days: 45}).eq('id', 1); // no-op
+  await sa.from('settings').update({days: 30}).eq('id', 1);
+  await sa.from('departments').insert({name: 'Temp Dept'});
+  const moaId = await ins(moa({title: 'Dept rename MOA', name: 'Dept Rename Co', dept: 'Temp Dept', expiry: manila(200)}));
+  const ren = await sa.rpc('rename_department', {p_old_name: 'Temp Dept', p_new_name: 'Temp Dept 2'});
+  assert.equal(ren.error, null, ren.error?.message);
+  await sa.from('departments').update({active: false}).eq('name', 'Temp Dept 2');
+  const setRows = (await db.admin(`select recipient, title from public.notifications where kind='setting_changed'`)).rows;
+  assert.equal(setRows.length, 5, '2 days changes + add + rename + deactivate');
+  assert.ok(setRows.every(x => x.recipient === IDS.superAdmin), 'only Super Admin receives setting_changed');
+  const cascadedEdits = await db.admin(`select 1 from public.notifications where moa_id=$1 and kind='moa_edited'`, [moaId]);
+  assert.equal(cascadedEdits.rows.length, 0, 'cascaded department rename must not spam moa_edited');
+});
+await r.test('Account email and role changes notify Admin, Super Admin, and user (for role); Super Admin accounts stay hidden from Admin', async () => {
+  const uid = '00000000-0000-4000-8000-0000000000ab';
+  await db.admin(`insert into auth.users(id,email) values ($1,'acct.watch@panpacificu.edu.ph')`, [uid]);
+  await db.admin(`insert into public.profiles(id,name,email,role) values ($1,'Acct Watch','acct.watch@panpacificu.edu.ph','staff')`, [uid]);
+  await db.admin(`update public.profiles set email='acct.new@panpacificu.edu.ph', role='dean', dept='RPSEA' where id=$1`, [uid]);
+  const emailRows = (await db.admin(`select recipient from public.notifications where kind='email_changed' and title like '%Acct Watch%'`)).rows;
+  assert.deepEqual(emailRows.map(x => x.recipient).sort(), [IDS.superAdmin, IDS.admin].sort());
+  const roleRows = (await db.admin(`select recipient from public.notifications where kind='role_changed' and (detail like '%acct.new%' or recipient=$1)`, [uid])).rows;
+  assert.deepEqual(roleRows.map(x => x.recipient).sort(), [IDS.superAdmin, IDS.admin, uid].sort());
+  // Super Admin profile creation/email change must NOT notify ordinary Admin.
+  const sa2 = '00000000-0000-4000-8000-0000000000ac';
+  await db.admin(`insert into auth.users(id,email) values ($1,'sa2@panpacificu.edu.ph')`, [sa2]);
+  await db.admin(`insert into public.profiles(id,name,email,role) values ($1,'Second SA','sa2@panpacificu.edu.ph','super_admin')`, [sa2]);
+  await db.admin(`update public.profiles set email='sa2.new@panpacificu.edu.ph' where id=$1`, [sa2]);
+  const saCreated = (await db.admin(`select recipient from public.notifications where kind='account_created' and title like '%Second SA%'`)).rows;
+  assert.deepEqual(saCreated.map(x => x.recipient), [IDS.superAdmin], 'Admin and new SA itself excluded');
+  const saEmail = (await db.admin(`select recipient from public.notifications where kind='email_changed' and title like '%Second SA%'`)).rows;
+  assert.deepEqual(saEmail.map(x => x.recipient), [IDS.superAdmin], 'Admin and target SA excluded');
+  await db.admin(`delete from auth.users where id in ($1,$2)`, [uid, sa2]);
+});
 
 console.log('\n4. Audit log');
 await r.test('Each MOA insert writes exactly one audit row (no duplicates)', async () => {

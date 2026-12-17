@@ -1,5 +1,5 @@
 import {serverSupabase} from '../lib/server-supabase.js';
-import {PW_RE, PW_MSG, bad, bearerToken, parseBody} from '../lib/server-common.js';
+import {PW_RE, PW_MSG, bad, bearerToken, parseBody, notifyPasswordChanged} from '../lib/server-common.js';
 
 /* Server-side enforcement for the Forgot / Reset password screen. The recovery
    session is verified from its bearer token; neither password value is logged,
@@ -23,7 +23,7 @@ export function createPasswordHandler(deps={}){
       const s=makeClient();
       const {data:{user},error}=await s.auth.getUser(token);
       if(error||!user)return res.status(401).json({error:'Your reset session expired. Request a new code.'});
-      const {data:actor,error:profileError}=await s.from('profiles').select('active').eq('id',user.id).maybeSingle();
+      const {data:actor,error:profileError}=await s.from('profiles').select('name,email,active').eq('id',user.id).maybeSingle();
       if(profileError)throw profileError;
       if(actor&&actor.active===false)return res.status(403).json({error:'This account is deactivated.'});
       const b=parseBody(req);
@@ -35,6 +35,14 @@ export function createPasswordHandler(deps={}){
           actor:user.id,kind:'account',action:'password_recovery',detail:'Password updated'
         });
       }catch(ignore){}
+      const email=actor?.email||user.email||'';
+      await notifyPasswordChanged(s,{
+        userId:user.id,
+        name:actor?.name||email,
+        email,
+        selfDetail:'You reset your password using a recovery code.',
+        adminDetail:`${email} · reset via recovery code.`.trim()
+      });
       return res.json({ok:true});
     }catch(e){
       return res.status(e.status||400).json({error:e.message||'Could not update your password.'});
