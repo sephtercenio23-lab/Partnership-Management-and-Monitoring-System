@@ -1049,6 +1049,30 @@ async function exportExcelReport(){
  a.href=url;a.download=reportFileName(todayPH());document.body.appendChild(a);a.click();a.remove();
  setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
+let dashboardCharts=[];
+function drawDashboardCharts(live,perDept){if(!window.Chart)return;dashboardCharts.forEach(c=>c.destroy());dashboardCharts=[];
+ const make=(id,emptyId,labels,datasets,type)=>{const has=datasets.some(d=>d.data.some(n=>n>0));document.getElementById(id).hidden=!has;document.getElementById(emptyId).hidden=has;if(!has)return;dashboardCharts.push(new Chart(document.getElementById(id),{type,data:{labels,datasets},options:{responsive:true,plugins:{legend:{position:'bottom'}}}}))};
+ make('deptChart','deptNoData',perDept.map(d=>d.dept),[{label:'Active',data:perDept.map(d=>d.active),backgroundColor:'#32805a'},{label:'Inactive',data:perDept.map(d=>d.inactive),backgroundColor:'#8b9298'}],'bar');
+ make('categoryChart','categoryNoData',['Local','International'],[{data:['Local','International'].map(c=>live.filter(r=>r.category===c).length),backgroundColor:['#32805a','#1b4557']}],'doughnut');
+ const start=new Date(`${todayPH()}T00:00:00`),labels=[],counts=[];for(let i=0;i<12;i++){const d=new Date(start.getFullYear(),start.getMonth()+i,1);labels.push(d.toLocaleString('en',{month:'short',year:'2-digit'}));counts.push(live.filter(r=>r.status==='Active'&&r.expiry&&String(r.expiry).slice(0,7)===`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`).length)}
+ make('expiryChart','expiryNoData',labels,[{label:'Active MOAs expiring',data:counts,backgroundColor:'#d68d37'}],'bar');}
+async function openMoaImport(){
+ if(!window.XLSX)return notify('Excel reader did not load. Reload and try again.');
+ const input=document.createElement('input');input.type='file';input.accept='.xlsx,.xls';input.onchange=async()=>{
+  const file=input.files?.[0];if(!file)return;
+  try{const data=await file.arrayBuffer(),wb=XLSX.read(data,{type:'array',cellDates:false}),sheet=wb.Sheets[wb.SheetNames[0]],rows=XLSX.utils.sheet_to_json(sheet,{defval:'',raw:false});
+   const keys=['MOA Title','Partner Name','Department','Category','Date Signed','Expiration Date (optional)'];
+   const mapped=rows.map(x=>({title:x[keys[0]],name:x[keys[1]],dept:x[keys[2]],category:x[keys[3]],signed:excelDate(x[keys[4]]),expiry:excelDate(x[keys[5]])}));
+   const preview=await fetch('/api/import',{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${(await s.auth.getSession()).data.session?.access_token||''}`},body:JSON.stringify({rows:mapped,preview:true})});
+   const payload=await preview.json();if(!preview.ok&& !payload.results)throw Error(payload.error||'Could not validate workbook.');
+   const results=payload.results||[];const html=results.map(r=>`<tr><td>${r.row}</td><td>${esc(mapped[r.row-2]?.title)}</td><td>${esc(mapped[r.row-2]?.name)}</td><td>${esc(r.status)}</td><td>${esc(r.message)}</td></tr>`).join('');
+   modalEl.hidden=false;modalEl.innerHTML=`<div class="modal-card"><h2>Import preview</h2><p>Review every row. Rows with errors must be corrected and uploaded again.</p><div class="table-wrap"><table><thead><tr><th>Row</th><th>MOA Title</th><th>Partner</th><th>Status</th><th>Message</th></tr></thead><tbody>${html}</tbody></table></div><div class="form-actions"><button id="cancelImport">Cancel</button><button class="primary" id="confirmImport" ${results.some(x=>x.status==='Error')?'disabled':''}>Import valid rows</button></div></div>`;
+   $('#cancelImport').onclick=()=>{modalEl.hidden=true};$('#confirmImport').onclick=async()=>{try{const out=await api('/api/import',{rows:mapped});downloadImportErrors(out.results||[]);modalEl.hidden=true;notify(`${out.imported} imported, ${out.skipped} skipped`);await render()}catch(e){notify(e.message)}};
+  }catch(e){notify(e.message||'Could not read workbook.')}
+ };input.click();
+}
+function excelDate(v){if(v==null||v==='')return '';if(/^\\d{4}-\\d{2}-\\d{2}$/.test(String(v)))return String(v);if(window.XLSX?.SSF){const n=Number(v);if(Number.isFinite(n)){const d=XLSX.SSF.parse_date_code(n);if(d)return `${d.y}-${String(d.m).padStart(2,'0')}-${String(d.d).padStart(2,'0')}`}}const d=new Date(v);return Number.isNaN(d.getTime())?'':`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`}
+function downloadImportErrors(rows){const errors=rows.filter(r=>r.status!=='Valid');if(!errors.length)return;const csv='Row,Status,Message\\n'+errors.map(r=>`${r.row},${JSON.stringify(r.status)},${JSON.stringify(r.message)}`).join('\\n');const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));a.download='moa-import-errors.csv';a.click();URL.revokeObjectURL(a.href)}
 async function view(){const v=$('#view');
  if(page==='Dashboard'){
   const live=records.filter(r=>!r.archived);
@@ -1064,9 +1088,15 @@ async function view(){const v=$('#view');
     ['International',live.filter(r=>r.category==='International').length,'international'],
     ['Expiring soon',live.filter(r=>r.expiring).length,'expiring']
    ].map(([label,value,token])=>`<div class="card stat-card stat-${token}"><small>${esc(label)}</small><h1>${value}</h1></div>`).join('')}</div>
+   <div class="dashboard-section import-tools">${edit()?'<button class="primary" id="importMoa">Import from Excel</button>':''}<button type="button" id="downloadImportTemplate">Download template</button></div>
+   <section class="dashboard-section"><h2>Agreement charts (MOAs)</h2><div class="chart-grid"><div><canvas id="deptChart"></canvas><p id="deptNoData" hidden>No data</p></div><div><canvas id="categoryChart"></canvas><p id="categoryNoData" hidden>No data</p></div><div><canvas id="expiryChart"></canvas><p id="expiryNoData" hidden>No data</p></div></div></section>
    <section class="dashboard-section"><h2>MOAs per department</h2><div class="table-wrap"><table><thead><tr><th>Department</th><th>Total</th><th>Active</th><th>Inactive</th></tr></thead><tbody>${perDept.map(d=>`<tr><td data-label="Department">${esc(d.dept)}</td><td data-label="Total">${d.total}</td><td data-label="Active">${d.active}</td><td data-label="Inactive">${d.inactive}</td></tr>`).join('')}</tbody></table></div></section>
    <section class="dashboard-section"><h2>Upcoming expiration</h2>${table(live.filter(r=>r.expiring).slice(0,10))}</section>`;
-  bindRows();return;
+  drawDashboardCharts(live,perDept);
+  bindRows();
+  $('#downloadImportTemplate').onclick=()=>{if(!window.XLSX)return notify('Excel template library did not load.');const ws=XLSX.utils.aoa_to_sheet([['MOA Title','Partner Name','Department','Category','Date Signed','Expiration Date (optional)']]);const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,'MOA Import');XLSX.writeFile(wb,'moa-import-template.xlsx')};
+  if(edit())$('#importMoa').onclick=()=>openMoaImport();
+  return;
  }
 if(page==='Partners'){
   const canEdit=edit(), cols=canEdit?4:3;
